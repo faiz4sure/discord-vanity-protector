@@ -1,307 +1,136 @@
-# DVP System Architecture & Engine Specification
+# DVP architecture
 
-The Discord Vanity Protector (DVP) engine is a high-performance, asynchronous vanity URL preservation and attacker mitigation daemon written in Rust. It impersonates an official Discord Windows Desktop client (Chromium 148 / Electron) at the network layer using BoringSSL TLS fingerprinting, JA3/JA4 emulation, and HTTP/2 protocol negotiation.
+DVP is a Rust daemon that watches a Discord server over the Gateway, reverts unauthorized vanity URL changes, and bans or kicks the account that made the change. At the network and protocol layer, it matches Discord Web running in Chrome 157 on Windows using BoringSSL TLS emulation (`wreq-util`), HTTP/2 REST requests, and `zlib-stream` Gateway compression.
 
----
+## Runtime model
 
-## 1. Architectural Principles
+- **Async I/O**: built on `tokio` (`rt-multi-thread`) with `mimalloc` as the global allocator. Gateway ingestion, REST mutations, and webhook alerts run on separate tasks so alerts never block the socket loop.
+- **Zero-DOM Gateway parsing**: incoming compressed frames are inflated through `flate2` (`zlib-rs`) into a reusable buffer and parsed into a borrowed `GatewayEnvelope` (`serde_json::value::RawValue`). DVP only deserializes the inner `d` payload for `OP 10`, `OP 9`, `READY`, `GUILD_UPDATE`, and `GUILD_AUDIT_LOG_ENTRY_CREATE`.
+- **Single-owner session state**: gateway session state (`session_id`, `resume_gateway_url`, `derived_qos_token`, `last_sequence`, heartbeat ACK tracking) lives inside the connection loop without cross-task locks. Heartbeat timers and the 30-second `HELLO` deadline run in the same `tokio::select!` loop as the WebSocket reader.
+- **Shared entrypoint**: both the standalone binary (`src/main.rs`) and the C FFI library (`src/ffi.rs`) call `dvp::run_engine` in `src/lib.rs`.
 
-### 1.1 Non-Blocking Asynchronous Runtime
-DVP is built entirely on top of the `tokio` multi-threaded asynchronous runtime. Network I/O operations (WebSocket ingestion, HTTP/2 REST mutations, Webhook dispatches) execute concurrently on lightweight cooperative tasks without blocking worker threads.
-
-### 1.2 Thread-Safe Concurrent State Synchronization
-Global session state (`SessionState`) and multi-factor authorization tokens (`MfaCache`) use lock-free atomic primitives (`AtomicBool`, `AtomicI64`, `AtomicU64`) and fine-grained `tokio::sync::RwLock` / `std::sync::RwLock` structures. Hot paths read sequence numbers, timestamps, and cached tokens with zero lock contention.
-
-### 1.3 Zero-Allocation & Sub-Millisecond Fast Paths
-Critical mitigation paths (such as `fast` mode vanity reversion and cached MFA patch requests) avoid unnecessary allocations and JSON parsing overhead, achieving internal engine dispatch latencies under **500 microseconds** (\(\le 0.5\text{ ms}\)).
-
-### 1.4 Resilient Error Isolation & Crash Prevention
-All top-level tasks and C ABI FFI boundaries are guarded against unwinding panics using custom panic hooks and isolated task spawning. Network failures trigger exponential backoff with randomized jitter to prevent rate-limit cascading.
-
----
-
-## 2. System Architecture Diagrams
-
-### 2.1 Full End-to-End System Event Lifecycle
+## Gateway and event lifecycle
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant D as Discord Gateway (WSS)
-    participant GW as DVP Gateway Engine
-    participant REV as Revert Subsystem (revert.rs)
-    participant PUN as Punish Subsystem (punish.rs)
-    participant DISP as Webhook Notifier (notify.rs)
+    participant GW as Gateway Engine (gateway.rs)
+    participant EV as Event Handler (event.rs)
+    participant REV as Revert (revert.rs)
+    participant PUN as Punish (punish.rs)
     participant API as Discord REST API (v9)
 
-    Note over GW,D: TLS Handshake (HTTP/1.1 + BoringSSL)
-    GW->>D: Connect wss://gateway.discord.gg/?v=9&encoding=json
-    D-->>GW: Opcode 10 HELLO (heartbeat_interval: 41250ms)
-    GW->>D: Opcode 2 IDENTIFY (capabilities: 1734653, Desktop Properties)
-    D-->>GW: Opcode 0 READY (session_id, resume_gateway_url)
+    Note over GW,D: Chrome 157 TLS handshake (HTTP/1.1 ALPN, no ALPS)
+    GW->>D: Connect wss://gateway.discord.gg/?encoding=json&v=9&compress=zlib-stream
+    GW->>D: OP 2 IDENTIFY (capabilities 1767421, web properties, qos_token)
+    D-->>GW: OP 10 HELLO (heartbeat_interval)
+    D-->>GW: OP 0 READY (session_id, resume_gateway_url, qos_token)
+    GW->>D: OP 41 UPDATE_TIME_SPENT_SESSION_ID
+    GW->>D: OP 40 QOS_HEARTBEAT (ver 32, foregrounded)
 
-    Note over GW: Background Opcode 40/1 Heartbeat Active
-
-    alt Vanity Changed by Attacker
-        D-->>GW: Opcode 0 GUILD_AUDIT_LOG_ENTRY_CREATE (action_type=1)
-        Note over GW: Extract changes & executor_id<br/>Check Manager & Whitelist
-        
-        par Parallel Execution (tokio::join!)
-            GW->>REV: Trigger revert_vanity(guild_id, code)
-            REV->>API: PATCH /api/v9/guilds/{id}/vanity-url (Cached MFA / Direct)
-            API-->>REV: 200 OK / 401 MFA Required
+    alt Vanity changed in audit mode
+        D-->>GW: OP 0 GUILD_AUDIT_LOG_ENTRY_CREATE (action_type 1)
+        GW->>EV: event::entry (mode check, executor check)
+        par Parallel execution (tokio::join!)
+            EV->>REV: revert_vanity(guild_id, code)
+            REV->>API: PATCH /api/v9/guilds/{id}/vanity-url
+            API-->>REV: 200 OK or 401 (code 60003)
         and
-            GW->>PUN: Trigger punish_executor(guild_id, user_id, action)
-            PUN->>API: PUT /api/v9/guilds/{id}/bans/{user_id}
-            API-->>PUN: 200/204 Success
+            EV->>PUN: punish_executor(guild_id, user_id, action)
+            PUN->>API: PUT /bans or DELETE /members
+            API-->>PUN: 200 / 204
         end
-
-        GW->>DISP: spawn_attack_alert(notification)
-        DISP->>API: POST /api/webhooks/... (Detached Background Task)
     end
 ```
 
----
-
-### 2.2 Multi-Mode Decision Matrix
+## Protection mode routing
 
 ```mermaid
 flowchart TD
-    A[Gateway Event Received] --> B{Event Type?}
-    
-    B -->|GUILD_AUDIT_LOG_ENTRY_CREATE| C[Audit Mode Ingestion]
-    B -->|GUILD_UPDATE| D[Guild Update Ingestion]
+    A[Gateway dispatch] --> B{Event type}
 
-    C --> C1{action_type == 1 && vanity changed?}
-    C1 -->|No| C2[Ignore Event]
-    C1 -->|Yes| C3{Is Selfbot or Manager?}
-    C3 -->|Yes| C4[Skip Revert & Punishment]
-    C3 -->|No| C5{Is Whitelisted User?}
-    C5 -->|Yes| C6[Revert Vanity Only - No Punishment]
-    C5 -->|No| C7[Parallel Execution: Revert Vanity + Ban/Kick Attacker]
+    B -->|GUILD_AUDIT_LOG_ENTRY_CREATE| C{mode == audit?}
+    C -->|No| C0[Return before parsing]
+    C -->|Yes| C1{action_type == 1 and vanity_url_code changed?}
+    C1 -->|No| C2[Ignore]
+    C1 -->|Yes| C3{Selfbot or manager?}
+    C3 -->|Yes| C4[Skip]
+    C3 -->|No| C5{Whitelisted?}
+    C5 -->|Yes| C6[Revert only]
+    C5 -->|No| C7[Revert and punish in parallel]
 
-    D --> D1{vanity_url_code != config.code?}
-    D1 -->|No| D2[Ignore Event]
-    D1 -->|Yes| D3{Configured Mode?}
-    
-    D3 -->|fast| D4[Instant Revert via PATCH /vanity-url - No Audit Fetch]
-    D3 -->|normal| D5[Fetch REST Audit Logs GET /audit-logs?action_type=1]
-    D5 --> D6{Executor Resolved?}
+    B -->|GUILD_UPDATE| D{mode == fast or normal?}
+    D -->|No| D0[Return before parsing]
+    D -->|Yes| D1{vanity_url_code != target?}
+    D1 -->|No| D2[Ignore]
+    D1 -->|Yes| D3{Mode}
+    D3 -->|fast| D4[Revert immediately, no audit lookup]
+    D3 -->|normal| D5[GET /audit-logs?action_type=1&limit=5]
+    D5 --> D6{Executor found?}
     D6 -->|Yes| C3
-    D6 -->|No| D7[Revert Vanity Safe Fallback - No Punishment]
-    D3 -->|audit| D8[Wait for GUILD_AUDIT_LOG_ENTRY_CREATE]
-
-    C7 --> E[Dispatch Detached Webhook Alert]
-    C6 --> E
-    D4 --> E
-    D7 --> E
+    D6 -->|No| D7[Revert without punishment]
 ```
 
----
+## MFA elevation flow
 
-### 2.3 On-Demand Password MFA Elevation State Machine
-
-Discord requires MFA authorization for sensitive guild modifications. DVP implements an on-demand password elevation state machine with in-memory token caching for 270 seconds:
+Discord returns HTTP 401 with `code: 60003` and an `mfa.ticket` when a vanity change needs MFA. DVP checks its 270-second in-memory `MfaCache` first, falls back to an unauthenticated `PATCH`, and completes `/api/v9/mfa/finish` using `totp_secret` (preferred when Discord offers `totp`) or `password` before caching the returned token and retrying the `PATCH`.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> CheckCache: Inbound Vanity Revert
+    [*] --> CheckCache
+    CheckCache --> CachedPatch: Token in MfaCache (< 270s)
+    CheckCache --> DirectPatch: Cache miss
 
-    state CheckCache {
-        [*] --> LookupGuildToken
-        LookupGuildToken --> TokenValid: Found in MfaCache && now < expires_at
-        LookupGuildToken --> TokenMissing: Not found or Expired
-    }
+    CachedPatch --> Done: 200 OK
+    CachedPatch --> DirectPatch: 401/403 (invalidate cache)
 
-    TokenValid --> PatchWithMfa: PATCH /vanity-url (Header: X-Discord-MFA-Authorization)
-    
-    PatchWithMfa --> RevertSuccess: Status 200 OK
-    PatchWithMfa --> InvalidateCache: Status 401 / 403 (Invalid Token)
-    
-    InvalidateCache --> DirectPatch
-    TokenMissing --> DirectPatch: PATCH /vanity-url (No MFA Header)
+    DirectPatch --> Done: 200 OK
+    DirectPatch --> FinishMfa: 401 with code 60003
 
-    DirectPatch --> RevertSuccess: Status 200 OK
-    DirectPatch --> Handle401: Status 401 Unauthorized
+    FinishMfa --> RetryPatch: POST /api/v9/mfa/finish -> cache token (270s)
+    FinishMfa --> Failed: Error or missing credentials
 
-    state Handle401 {
-        [*] --> ParseTicket: Extract body.mfa.ticket
-        ParseTicket --> ElevatePassword: POST /api/v9/mfa/finish (ticket + password)
-        ElevatePassword --> StoreCache: Extract mfa_token (TTL = 270s)
-        ElevatePassword --> MfaFailed: Non-200 Error
-    }
-
-    StoreCache --> RetryPatch: PATCH /vanity-url (Header: X-Discord-MFA-Authorization)
-    RetryPatch --> RevertSuccess: Status 200 OK
-    RetryPatch --> RevertFailed: Non-200 Error
-
-    RevertSuccess --> [*]
-    RevertFailed --> [*]
-    MfaFailed --> [*]
+    RetryPatch --> Done: 200 OK
+    RetryPatch --> Failed: Non-200
 ```
 
----
+## Module breakdown
 
-### 2.4 Dual Client Networking Architecture
+### `src/build.rs`
+Resolves the current Discord Web `client_build_number` using a shared Chrome 157 `wreq` client with a 3-second timeout:
+1. Queries `https://cordapi.dolfi.es/api/v2/properties/web` and reads `client.build_number`.
+2. Falls back to fetching `https://discord.com/app` and extracting `"BUILD_NUMBER"` from the page HTML.
+3. Falls back to the compiled default (`692354`) with `CHROME_VERSION = "157.0.0.0"`.
 
-```mermaid
-graph TD
-    subgraph DVP Engine Core
-        ID[DesktopIdentity Generator<br/>src/identity.rs]
-        CFG[Config Loader<br/>src/config.rs]
-    end
+### `src/identity.rs`
+Builds `WebSuperProperties` (encoded as Base64 for `X-Super-Properties`) and `WebGatewayProperties` (adding `is_fast_connect: false` and `gateway_connect_reasons: "COLD_START"`).
+- `generate_launch_signature` generates a UUIDv4 with the 12 client-mod detection bits cleared.
+- `encode_qos_token` encodes the `discord_protos.qos_token.v1.QosToken` protobuf message to standard Base64, appending the derived `qos_token` bytes from `READY` when available.
 
-    subgraph DUAL_CLIENTS[Dual Network Clients]
-        direction TB
-        subgraph REST_CLIENT["REST HTTP Client - wreq::Client - HTTP/2 & HTTP/1.1"]
-            HC_EMU[Emulation: Profile::Chrome148]
-            HC_TLS[BoringSSL TLS Stack]
-            HC_JAR[Cookie Store Enabled]
-            HC_HDR[Default Headers:<br/>X-Super-Properties, User-Agent, Authorization]
-            HC_ORD[OrigHeaderMap Preservation]
-        end
+### `src/client.rs`
+Creates two separate `wreq` clients from `wreq_util::Profile::Chrome157` + `Platform::Windows` (with `emulation-chromium-pki` enabled for Trust Anchor IDs):
+- **REST client (`create_http_client`)**: enables cookie storage and sends Chrome 157 fetch headers (`sec-ch-ua*`, `x-super-properties`, `x-discord-locale`, `x-discord-timezone`, `x-debug-options`, `sec-fetch-*`, `referer`, `priority`, and `authorization`) in Chrome's fetch header order. `Origin` and `Content-Type` are only added on mutating requests (`PATCH`, `POST`, `PUT`, `DELETE`).
+- **WebSocket client (`create_ws_client`)**: disables HTTP/2, forces ALPN to `HTTP1`, clears `alps_protocols`, omits `Authorization`, and sets Chrome's WebSocket upgrade header order.
 
-        subgraph WEBSOCKET_CLIENT["WebSocket Client - wreq::Client - WebSocket Stream"]
-            WS_TLS[Custom TLS Options:<br/>ALPN: HTTP/1.1 strictly<br/>ML-KEM 768 + X25519 Curves<br/>Chrome 148 Cipher Order]
-            WS_HDR[Handshake Headers:<br/>Sec-WebSocket-Extensions, User-Agent, Origin<br/>Strictly NO Authorization header]
-            WS_BUF[15 MB Ingestion Buffer]
-        end
-    end
+### `src/gateway.rs`
+Maintains the Gateway WebSocket connection (`wss://gateway.discord.gg/?encoding=json&v=9&compress=zlib-stream`) with a 15 MB read buffer:
+- **Streaming decompression (`ZlibStreamDecoder`)**: uses `flate2` (`zlib-rs`) with a single-frame zero-copy fast path, full-buffer suffix check (`00 00 ff ff`) for fragmented frames, and buffer shrinking after large `READY` payloads.
+- **Handshake and opcodes**: sends `OP 2 IDENTIFY` (`capabilities: 1767421`, `compress: false`, `qos_token`) or `OP 6 RESUME` immediately on open. On `OP 10 HELLO`, starts jittered `OP 40 QOS_HEARTBEAT` (`ver: 32`, `reasons: ["foregrounded"]`) and tracks `OP 11` ACKs. Server `OP 1` triggers an immediate `OP 40` and resets the timer.
+- **Post-ready and resume**: `READY` stores `session_id`, `resume_gateway_url`, and `qos_token`, then sends `OP 41 UPDATE_TIME_SPENT_SESSION_ID` followed by `OP 40`. `RESUMED` sends `OP 3 PRESENCE_UPDATE` (`online`) and `OP 4 VOICE_STATE_UPDATE` (idle).
+- **Reconnect rules**: enforces a 30-second `HELLO` deadline, drops zombie sockets on missed heartbeat ACKs, reconnects immediately without backoff on `OP 7`, and falls back to fresh `IDENTIFY` after 3 failed resumes, non-resumable `OP 9`, close codes `4007`/`4009`, or if the last ACK is older than 180 seconds.
 
-    ID -->|Identity & Headers| HC_EMU
-    ID -->|Identity & Properties| WS_TLS
-    CFG -->|Token| HC_HDR
+### `src/event.rs`
+Routes `GUILD_UPDATE` (`update`) and `GUILD_AUDIT_LOG_ENTRY_CREATE` (`entry`). Both functions check `[vanity].mode` before parsing JSON, borrow strings with `Cow` so escaped guild names never fail deserialization, and keep audit log `new_value` as `RawValue` so non-string guild settings in the same audit entry never drop vanity events. Authorized managers are skipped, whitelisted users trigger revert-only, and attackers trigger `revert::revert_vanity` and `punish::punish_executor` in parallel via `tokio::join!`.
 
-    REST_CLIENT -->|PATCH /vanity-url<br/>PUT /bans<br/>DELETE /members<br/>POST /mfa/finish| DISCORD_REST[Discord REST API v9]
-    WEBSOCKET_CLIENT -->|WSS Connection / Heartbeat / Events| DISCORD_GW[Discord Gateway v9]
-```
+### `src/revert.rs` and `src/totp.rs`
+`revert.rs` sends `PATCH /api/v9/guilds/{guild_id}/vanity-url` with a single `429` retry, manages the 270-second `MfaCache`, and completes `POST /api/v9/mfa/finish` when Discord returns `60003`. `totp.rs` computes 6-digit RFC 6238 (HMAC-SHA1) codes locally and zeroes key material on drop.
 
----
+### `src/punish.rs` and `src/audit.rs`
+`punish.rs` bans (`PUT /guilds/{id}/bans/{user}`) or kicks (`DELETE /guilds/{id}/members/{user}`) with `X-Audit-Log-Reason: unauthorized vanity url change`. `audit.rs` queries `GET /guilds/{id}/audit-logs?action_type=1&limit=5` in `normal` mode to find the executor.
 
-## 3. Module-by-Module Technical Breakdown
+### `src/notify.rs` and `src/validator.rs`
+`notify.rs` sends attack embeds to the configured webhook on a detached `tokio::spawn` task with `engine_latency_us` and `total_elapsed_ms`. `validator.rs` checks `GET /api/v9/users/@me` on the configured interval (default 2 hours) and posts a webhook alert on `401`.
 
-### 3.1 `src/build.rs` — Dynamic Client Build Metadata Resolution
-`build.rs` resolves Discord Desktop client versions dynamically to ensure super-properties match current production builds:
-
-- **Resolution Tiers**:
-  1. **Tier 1 (Remote Provider)**: Queries remote endpoint `https://cordapi.dolfi.es/api/v2/properties/windows` with a 3-second timeout for synchronized client versions, Electron versions, and Chrome build numbers.
-  2. **Tier 2 (Official Web Scrape Fallback)**: Scrapes `https://discord.com/login` using regular expression `r#""BUILD_NUMBER":\s*"(\d+)""#` and queries the official update CDN `https://updates.discord.com/distributions/app/manifests/latest?channel=stable&platform=win&arch=x64` for host module version strings.
-  3. **Tier 3 (Baseline Default)**: Falls back to compile-time default constants (`client_version: "1.0.9259"`, `native_build_number: 91497`, `client_build_number: 621195`, `electron_version: "42.11.4"`, `chrome_version: "148.0.7778.280"`).
-
----
-
-### 3.2 `src/identity.rs` — Client Identity & Super-Properties Generation
-Constructs the serialized JSON super-properties header and gateway handshake payload:
-
-- **Launch Signature Masking (`generate_launch_signature`)**:
-  Clears 12 mod-detection bit positions across a 128-bit UUID integer to eliminate client-modification flags:
-  ```text
-  mod_bits = 2^119 | 2^108 | 2^100 | 2^91 | 2^84 | 2^75 | 2^61 | 2^55 | 2^48 | 2^38 | 2^24 | 2^11
-  clean_signature = random_uuid_128 & ~mod_bits
-  ```
-- **Encoding**: Serializes super-properties into standard Base64 for the `X-Super-Properties` HTTP header.
-- **Gateway Properties**: Injects `"is_fast_connect": false` and `"gateway_connect_reasons": "AppSkeleton"`.
-
----
-
-### 3.3 `src/client.rs` — BoringSSL Client Construction
-Constructs specialized `wreq` clients:
-
-- **REST HTTP Client (`create_http_client`)**:
-  - Uses `Profile::Chrome148` with `Platform::Windows`.
-  - Configures cookie persistence (`cookie_store(true)`).
-  - Preserves HTTP header case ordering via `OrigHeaderMap`.
-  - Attaches `Authorization`, `X-Super-Properties`, `X-Discord-Locale: en-US`, `X-Discord-Timezone: UTC`.
-- **Gateway WebSocket Client (`create_ws_client`)**:
-  - Enforces ALPN protocol list strictly to `[AlpnProtocol::HTTP1]`.
-  - Post-Quantum TLS key exchange (`X25519MLKEM768`, `X25519`, `P-256`, `P-384`).
-  - Strict cipher suite ordering with Chrome GREASE and OCSP stapling enabled.
-  - Omits `Authorization` header during WebSocket upgrade handshake.
-
----
-
-### 3.4 `src/gateway.rs` — Resilient Gateway Engine
-Manages the real-time Discord Gateway connection over WebSocket:
-
-- **Ingestion Buffer**: 15 MB read buffer (`read_buffer_size(15 * 1024 * 1024)`).
-- **Opcode Lifecycle**:
-  - **Opcode 10 `HELLO`**: Reads `heartbeat_interval` (default 41,250 ms), spawns background jittered heartbeat loop.
-  - **Opcode 40 QoS Heartbeat**: Sends foregrounded QoS pings (`"ver": 31`, `"reasons": ["foregrounded"]`, sequence number).
-  - **Opcode 1 Heartbeat**: Responds immediately with current sequence number when requested by Discord.
-  - **Opcode 2 `IDENTIFY`**: Dispatches full identity payload with capabilities bitmask `1734653`.
-  - **Opcode 6 `RESUME`**: Dispatches session resumption when `session_id` and sequence number are present.
-  - **Opcode 7 / Opcode 9 Reconnect**: Automatically triggers session resumption or fresh re-identification.
-- **Zombie Socket Detection**: Measures silence against threshold $T_{\text{silence}} = (\text{interval} / 1000) + 20\text{ seconds}$. If no packets are received, the dead socket is forcefully terminated.
-- **Circuit Breaker (`BackoffCircuitBreaker`)**: Exponential backoff $D = \text{base} \times 2^{\min(\text{exp}, \text{max})}$ with randomized jitter ($0.5\text{s} \le \text{delay} \le D$).
-- **Event Deduplication**: 3000 ms atomic timestamp cooldown window prevents duplicate revert execution from concurrent gateway events.
-
----
-
-### 3.5 `src/revert.rs` — Sub-Millisecond Vanity Reversion
-Executes the `PATCH /api/v9/guilds/{guild_id}/vanity-url` request:
-
-- **`MfaCache`**: Thread-safe in-memory cache with 270-second TTL (`Duration::from_secs(270)`).
-- **Fast Path**: Reuses cached `X-Discord-MFA-Authorization` header, executing in $< 50\text{ ms}$ over HTTP/2.
-- **Elevation Path**: If 401 is received, parses `mfa.ticket`, sends `POST /api/v9/mfa/finish` with account password, caches the resulting MFA token, and retries the vanity patch.
-
----
-
-### 3.6 `src/punish.rs` — Attacker Punishment Subsystem
-Mitigates malicious actors concurrently with vanity recovery:
-
-- **Actions**:
-  - `"ban"`: Executes `PUT /api/v9/guilds/{guild_id}/bans/{user_id}` with `delete_message_seconds: 0`.
-  - `"kick"`: Executes `DELETE /api/v9/guilds/{guild_id}/members/{user_id}`.
-- **Audit Reason**: Attaches `X-Audit-Log-Reason: unauthorized vanity url change`.
-- **Parallel Dispatch**: In `gateway.rs`, `revert::revert_vanity` and `punish::punish_executor` run concurrently using `tokio::join!`.
-
----
-
-### 3.7 `src/audit.rs` — REST Fallback Executor Resolution
-Used in `normal` mode when gateway audit log dispatch is unavailable:
-
-- Queries `GET /api/v9/guilds/{guild_id}/audit-logs?action_type=1&limit=5`.
-- Filters for `action_type == 1` (`GUILD_UPDATE`) and checks `changes` array for keys `vanity_url_code`, `vanity_url`, or `vanityURLCode`.
-- Resolves the attacker's `user_id`.
-
----
-
-### 3.8 `src/notify.rs` — Non-Blocking Webhook Alert Dispatch
-Dispatches rich Discord embeds to the configured webhook URL:
-
-- **Zero Gateway Blocking (`spawn_attack_alert`)**: Detaches alert dispatch to a background task using `tokio::spawn`.
-- **Dual Latency Tracking**:
-  - `engine_latency_us`: Microsecond-precision processing time within the Rust engine.
-  - `total_elapsed_ms`: Total round-trip time from event detection to REST confirmation.
-- **Manager Mentions**: Auto-formats `<@user_id>` pings for configured server managers.
-
----
-
-### 3.9 `src/validator.rs` — Background Token Health Monitor
-Monitors account authorization health:
-
-- Executes `GET /api/v9/users/@me` at configurable intervals (default: 2.0 hours).
-- On `401 Unauthorized`, sends an emergency critical alert to the designated webhook URL.
-
----
-
-### 3.10 `src/ffi.rs` — C FFI Entry Point & Runtime Isolation
-Exports the C ABI function for cross-language loaders:
-
-```rust
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn dvp_start(config_path_ptr: *const c_char) -> i32;
-```
-
-- **Thread Pool Creation**: Builds a dedicated multi-threaded `tokio::runtime::Builder::new_multi_thread()` instance on a background OS thread.
-- **Atomic Concurrency Guard**: `RUNNING: AtomicBool` ensures only one instance runs per process.
-- **Safety Boundary**: Catches invalid C strings and isolates uncaught panics.
-
----
-
-### 3.11 `src/config.rs` — Strongly Typed Configuration
-Parses and validates `config.toml`:
-
-- Enforces the strict security rule: `managers` array cannot exceed **2** user IDs.
-- Provides helper methods `is_manager(user_id)` and `is_whitelisted(user_id)`.
-
+### `src/config.rs`, `src/lib.rs`, `src/main.rs`, and `src/ffi.rs`
+`config.rs` loads and validates `config.toml` (enforcing at most 2 managers and validating `totp_secret` at startup). `lib.rs` hosts `run_engine`. `main.rs` runs `run_engine("config.toml")` alongside OS shutdown signals. `ffi.rs` exports `dvp_start(const char *config_path)` on a dedicated background Tokio thread guarded by an `AtomicBool`.

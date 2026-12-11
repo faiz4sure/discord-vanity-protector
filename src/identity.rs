@@ -1,25 +1,53 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Faiz
 
-use crate::build::DesktopBuild;
+use crate::build::{CHROME_VERSION, WEB_SEC_CH_UA, WEB_USER_AGENT, WebBuild};
 use base64::Engine;
-use serde_json::{Value, json};
+use serde::Serialize;
 use uuid::Uuid;
 
-#[derive(Debug, Clone)]
-pub struct DesktopIdentity {
-    pub user_agent: String,
-    pub sec_ch_ua: String,
-    #[allow(dead_code)]
-    pub super_properties: Value,
-    pub encoded_super_properties: String,
-    pub gateway_properties: Value,
+#[derive(Debug, Clone, Serialize)]
+pub struct WebSuperProperties {
+    pub os: &'static str,
+    pub browser: &'static str,
+    pub device: &'static str,
+    pub device_model_name: &'static str,
+    pub system_locale: &'static str,
+    pub has_client_mods: bool,
+    pub browser_user_agent: &'static str,
+    pub browser_version: &'static str,
+    pub os_version: &'static str,
+    pub referrer: &'static str,
+    pub referring_domain: &'static str,
+    pub referrer_current: &'static str,
+    pub referring_domain_current: &'static str,
+    pub release_channel: &'static str,
+    pub client_build_number: u32,
+    pub client_event_source: Option<&'static str>,
     pub client_launch_id: String,
+    pub launch_signature: String,
     pub client_heartbeat_session_id: String,
+    pub client_app_state: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WebGatewayProperties {
+    #[serde(flatten)]
+    pub super_props: WebSuperProperties,
+    pub is_fast_connect: bool,
+    pub gateway_connect_reasons: &'static str,
+}
+
+#[derive(Debug, Clone)]
+pub struct WebIdentity {
+    pub user_agent: &'static str,
+    pub sec_ch_ua: &'static str,
+    pub encoded_super_properties: String,
+    pub gateway_properties: WebGatewayProperties,
     pub initialization_timestamp_ms: u64,
 }
 
-pub fn create_desktop_identity(build: &DesktopBuild) -> DesktopIdentity {
+pub fn create_web_identity(build: &WebBuild) -> WebIdentity {
     let client_launch_id = Uuid::new_v4().to_string();
     let client_heartbeat_session_id = Uuid::new_v4().to_string();
     let launch_signature = generate_launch_signature();
@@ -28,55 +56,76 @@ pub fn create_desktop_identity(build: &DesktopBuild) -> DesktopIdentity {
         .unwrap_or_default()
         .as_millis() as u64;
 
-    let major_chrome = build.chrome_version.split('.').next().unwrap_or("152");
-    let sec_ch_ua = format!("\"Chromium\";v=\"{major_chrome}\", \"Not=A?Brand\";v=\"24\"");
+    let super_props = WebSuperProperties {
+        os: "Windows",
+        browser: "Chrome",
+        device: "",
+        device_model_name: "",
+        system_locale: "en-US",
+        has_client_mods: false,
+        browser_user_agent: WEB_USER_AGENT,
+        browser_version: CHROME_VERSION,
+        os_version: "10",
+        referrer: "",
+        referring_domain: "",
+        referrer_current: "",
+        referring_domain_current: "",
+        release_channel: "stable",
+        client_build_number: build.client_build_number,
+        client_event_source: None,
+        client_launch_id,
+        launch_signature,
+        client_heartbeat_session_id,
+        client_app_state: "focused",
+    };
 
-    let user_agent = format!(
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) discord/{} Chrome/{} Electron/{} Safari/537.36",
-        build.client_version, build.chrome_version, build.electron_version
-    );
-
-    let super_properties = json!({
-        "os": "Windows",
-        "browser": "Discord Client",
-        "release_channel": "stable",
-        "client_version": build.client_version,
-        "os_version": build.os_version,
-        "os_arch": "x64",
-        "app_arch": "x64",
-        "system_locale": "en-US",
-        "has_client_mods": false,
-        "client_launch_id": client_launch_id,
-        "browser_user_agent": user_agent,
-        "browser_version": build.electron_version,
-        "os_sdk_version": build.os_sdk_version,
-        "client_build_number": build.client_build_number,
-        "native_build_number": build.native_build_number,
-        "client_event_source": null,
-        "launch_signature": launch_signature,
-        "client_heartbeat_session_id": client_heartbeat_session_id,
-        "client_app_state": "focused"
-    });
-
+    let super_json = serde_json::to_string(&super_props).unwrap_or_default();
     let encoded_super_properties =
-        base64::engine::general_purpose::STANDARD.encode(super_properties.to_string().as_bytes());
+        base64::engine::general_purpose::STANDARD.encode(super_json.as_bytes());
 
-    let mut gateway_properties = super_properties.clone();
-    if let Some(obj) = gateway_properties.as_object_mut() {
-        obj.insert("is_fast_connect".to_string(), json!(false));
-        obj.insert("gateway_connect_reasons".to_string(), json!("AppSkeleton"));
-    }
+    let gateway_properties = WebGatewayProperties {
+        super_props,
+        is_fast_connect: false,
+        gateway_connect_reasons: "COLD_START",
+    };
 
-    DesktopIdentity {
-        user_agent,
-        sec_ch_ua,
-        super_properties,
+    WebIdentity {
+        user_agent: WEB_USER_AGENT,
+        sec_ch_ua: WEB_SEC_CH_UA,
         encoded_super_properties,
         gateway_properties,
-        client_launch_id,
-        client_heartbeat_session_id,
         initialization_timestamp_ms,
     }
+}
+
+pub fn encode_qos_token(is_active: bool, derived_b64: Option<&str>) -> String {
+    let mut buf = Vec::with_capacity(64);
+    // field 1: client_provided { is_active }
+    if is_active {
+        buf.extend_from_slice(&[0x0a, 0x02, 0x08, 0x01]);
+    } else {
+        buf.extend_from_slice(&[0x0a, 0x00]);
+    }
+
+    // field 2: derived bytes from ready.d.qos_token
+    if let Some(b64) = derived_b64
+        && let Ok(derived_bytes) = base64::engine::general_purpose::STANDARD.decode(b64)
+        && !derived_bytes.is_empty()
+    {
+        buf.push(0x12);
+        write_varint(&mut buf, derived_bytes.len() as u64);
+        buf.extend_from_slice(&derived_bytes);
+    }
+
+    base64::engine::general_purpose::STANDARD.encode(&buf)
+}
+
+fn write_varint(buf: &mut Vec<u8>, mut val: u64) {
+    while val >= 0x80 {
+        buf.push(((val as u8) & 0x7f) | 0x80);
+        val >>= 7;
+    }
+    buf.push(val as u8);
 }
 
 // clear 12 mod detection bit positions for clean client signature

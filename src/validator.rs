@@ -26,7 +26,7 @@ pub fn start_token_validator(http_client: Arc<wreq::Client>, config: Arc<Config>
     info!("starting token health monitor (interval: {interval_hours:.1}h)");
 
     tokio::spawn(async move {
-        // initial grace period after startup
+        // avoid racing startup connection
         tokio::time::sleep(Duration::from_secs(10)).await;
 
         let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs));

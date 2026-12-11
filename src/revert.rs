@@ -10,6 +10,8 @@ use std::sync::{LazyLock, RwLock};
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
 
+const ORIGIN: &str = "https://discord.com";
+
 #[derive(Deserialize)]
 struct MfaChallengeBody {
     code: Option<u32>,
@@ -71,15 +73,7 @@ impl MfaCache {
             ttl: Duration::from_secs(270),
         }
     }
-}
 
-impl Default for MfaCache {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl MfaCache {
     pub fn get(&self, guild_id: &str) -> Option<String> {
         let read = self.entries.read().ok()?;
         if let Some(entry) = read.get(guild_id).filter(|e| Instant::now() < e.expires_at) {
@@ -107,6 +101,12 @@ impl MfaCache {
     }
 }
 
+impl Default for MfaCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 static MFA_CACHE: LazyLock<MfaCache> = LazyLock::new(MfaCache::new);
 
 fn delay(resp: &wreq::Response) -> f64 {
@@ -118,6 +118,35 @@ fn delay(resp: &wreq::Response) -> f64 {
         .min(5.0)
 }
 
+async fn patch_vanity(
+    http_client: &wreq::Client,
+    url: &str,
+    body: &str,
+    mfa_token: Option<&str>,
+    label: &str,
+) -> Result<wreq::Response> {
+    let send = || {
+        let mut req = http_client
+            .patch(url)
+            .header("Content-Type", "application/json")
+            .header("Origin", ORIGIN)
+            .body(body.to_owned());
+        if let Some(t) = mfa_token {
+            req = req.header("X-Discord-MFA-Authorization", t);
+        }
+        req.send()
+    };
+
+    let resp = send().await?;
+    if resp.status().as_u16() == 429 {
+        let wait = delay(&resp);
+        warn!("rate limited (429) on {label}, retrying in {wait:.1}s");
+        tokio::time::sleep(Duration::from_secs_f64(wait)).await;
+        return Ok(send().await?);
+    }
+    Ok(resp)
+}
+
 pub async fn revert_vanity(
     http_client: &wreq::Client,
     guild_id: &str,
@@ -127,68 +156,34 @@ pub async fn revert_vanity(
 ) -> Result<bool> {
     let start = Instant::now();
     let url = format!("https://discord.com/api/v9/guilds/{guild_id}/vanity-url");
-    let payload = json!({ "code": target_code });
+    let body = json!({ "code": target_code }).to_string();
 
     debug!("dispatching vanity revert request for guild {guild_id}: code={target_code}");
 
-    // fast path: check if cached mfa token is valid
     if let Some(cached_token) = MFA_CACHE.get(guild_id) {
         debug!("reusing cached 270s mfa token for guild {guild_id}");
-        let mut cached_resp = http_client
-            .patch(&url)
-            .header("Content-Type", "application/json")
-            .header("X-Discord-MFA-Authorization", &cached_token)
-            .body(payload.to_string())
-            .send()
-            .await?;
+        let resp = patch_vanity(
+            http_client,
+            &url,
+            &body,
+            Some(&cached_token),
+            "cached mfa revert",
+        )
+        .await?;
+        let status = resp.status();
 
-        let mut cached_status = cached_resp.status();
-        if cached_status.as_u16() == 429 {
-            let wait = delay(&cached_resp);
-            warn!("rate limited (429) on cached mfa revert, retrying in {wait:.1}s");
-            tokio::time::sleep(Duration::from_secs_f64(wait)).await;
-
-            cached_resp = http_client
-                .patch(&url)
-                .header("Content-Type", "application/json")
-                .header("X-Discord-MFA-Authorization", &cached_token)
-                .body(payload.to_string())
-                .send()
-                .await?;
-            cached_status = cached_resp.status();
-        }
-
-        if cached_status.is_success() {
+        if status.is_success() {
             let elapsed = start.elapsed().as_millis();
             info!("vanity successfully reverted to '{target_code}' using cached mfa [{elapsed}ms]");
             return Ok(true);
-        } else if cached_status.as_u16() != 429 {
+        } else if status.as_u16() != 429 {
             debug!("cached mfa token invalid or expired, clearing from cache");
             MFA_CACHE.invalidate(guild_id);
         }
     }
 
-    let mut resp = http_client
-        .patch(&url)
-        .header("Content-Type", "application/json")
-        .body(payload.to_string())
-        .send()
-        .await?;
-
-    let mut status = resp.status();
-    if status.as_u16() == 429 {
-        let wait = delay(&resp);
-        warn!("rate limited (429) on vanity revert, retrying in {wait:.1}s");
-        tokio::time::sleep(Duration::from_secs_f64(wait)).await;
-
-        resp = http_client
-            .patch(&url)
-            .header("Content-Type", "application/json")
-            .body(payload.to_string())
-            .send()
-            .await?;
-        status = resp.status();
-    }
+    let resp = patch_vanity(http_client, &url, &body, None, "vanity revert").await?;
+    let status = resp.status();
 
     if status.is_success() {
         let elapsed = start.elapsed().as_millis();
@@ -244,6 +239,7 @@ pub async fn revert_vanity(
         let mfa_resp = http_client
             .post("https://discord.com/api/v9/mfa/finish")
             .header("Content-Type", "application/json")
+            .header("Origin", ORIGIN)
             .body(mfa_payload.to_string())
             .send()
             .await?;
@@ -269,43 +265,28 @@ pub async fn revert_vanity(
         };
         let mfa_token = mfa_body.token.as_str();
 
-        // cache acquired mfa token for 270 seconds
         MFA_CACHE.set(guild_id, mfa_token);
         debug!("mfa token cached for 270s, retrying vanity revert");
 
-        let mut retry_resp = http_client
-            .patch(&url)
-            .header("Content-Type", "application/json")
-            .header("X-Discord-MFA-Authorization", mfa_token)
-            .body(payload.to_string())
-            .send()
-            .await?;
-
-        let mut retry_status = retry_resp.status();
-        if retry_status.as_u16() == 429 {
-            let wait = delay(&retry_resp);
-            warn!("rate limited (429) on mfa vanity revert, retrying in {wait:.1}s");
-            tokio::time::sleep(Duration::from_secs_f64(wait)).await;
-
-            retry_resp = http_client
-                .patch(&url)
-                .header("Content-Type", "application/json")
-                .header("X-Discord-MFA-Authorization", mfa_token)
-                .body(payload.to_string())
-                .send()
-                .await?;
-            retry_status = retry_resp.status();
-        }
+        let retry_resp = patch_vanity(
+            http_client,
+            &url,
+            &body,
+            Some(mfa_token),
+            "mfa vanity revert",
+        )
+        .await?;
+        let retry_status = retry_resp.status();
 
         if retry_status.is_success() {
             let elapsed = start.elapsed().as_millis();
             info!("vanity successfully reverted to '{target_code}' with mfa [{elapsed}ms]");
             return Ok(true);
-        } else {
-            let err = retry_resp.text().await.unwrap_or_default();
-            error!("vanity revert with mfa failed: status={retry_status} body={err}");
-            return Ok(false);
         }
+
+        let err = retry_resp.text().await.unwrap_or_default();
+        error!("vanity revert with mfa failed: status={retry_status} body={err}");
+        return Ok(false);
     }
 
     let err_text = resp.text().await.unwrap_or_default();

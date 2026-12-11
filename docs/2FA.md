@@ -1,63 +1,41 @@
-# Configuring 2FA (TOTP) for Automatic MFA Reversion
+# Configuring MFA (TOTP or Password)
 
-This guide explains how to configure a 2FA TOTP secret key in `config.toml` so DVP can automatically pass Discord's MFA challenge when restoring your server's vanity URL.
+Discord requires Multi-Factor Authentication (`code: 60003`) before letting any account change a server's vanity URL. DVP handles this automatically using either a 2FA TOTP secret key (recommended) or your account password.
 
----
+## TOTP vs. Password
 
-## Why Use TOTP Instead of Password?
+Both options work in `config.toml`:
 
-Discord requires Multi-Factor Authentication (MFA) elevation (`code: 60003`) before allowing changes to a server's vanity URL.
+- **`totp_secret` (Recommended)**: Generates 6-digit codes locally using RFC 6238 (HMAC-SHA1). Works on every server, including servers with "2FA Requirement for Moderation" enabled, and avoids Discord's occasional `60008` ("Password does not match") rejections on `/mfa/finish`.
+- **`password`**: Works fine for most accounts that do not have 2FA enabled on a server without the 2FA moderation requirement. Just drop your password in `config.toml` and you are done.
 
-Historically, accounts without 2FA could complete this challenge using their account password. Recently, however, Discord's `/api/v9/mfa/finish` endpoint has been rejecting password-based MFA with:
-
-```text
-status=400 Bad Request body={"message": "Password does not match", "code": 60008}
-```
-
-This happens even when the password in `config.toml` is 100% correct. Enabling Authenticator App 2FA on your Discord account and setting `totp_secret` in `config.toml` avoids this issue completely.
-
-When both `totp_secret` and `password` are present, DVP always prefers `totp` whenever Discord offers it.
-
----
-
-## Security Advisory
+If both `totp_secret` and `password` are set, DVP uses TOTP whenever Discord offers it.
 
 > [!CAUTION]
-> **KEEP YOUR TOTP SECRET PRIVATE**
-> - Your `totp_secret` is the master seed used to generate 6-digit 2FA codes for your account.
-> - **NEVER** share it, commit `config.toml` to Git, or paste it into untrusted websites.
-> - DVP computes TOTP codes **100% locally** using RFC 6238 (HMAC-SHA1) and scrubs the derived key material from memory on drop.
+> Keep `totp_secret` and `password` private. Do not commit `config.toml` to Git or paste it anywhere public. DVP computes TOTP codes locally and scrubs the derived key material from memory on drop.
 
----
+## Setting up `totp_secret`
 
-## Step 1: Get Your Discord 2FA Setup Key (Base32 Secret)
+You need the 16+ character Base32 setup key (like `JBSWY3DPEHPK3PXP` or `ABCD EFGH IJKL MNOP`), not the rotating 6-digit code.
 
-You need the **16+ character Base32 setup key** (for example: `JBSWY3DPEHPK3PXP` or `ABCD EFGH IJKL MNOP`), **not** the 6-digit rotating code.
+### If 2FA is not enabled yet
 
-### Option A: 2FA Is Not Enabled Yet
+1. Open Discord and go to **User Settings -> My Account**.
+2. Under **Password and Authentication**, click **Enable Authenticator App** and enter your password.
+3. On the QR code screen, click **"Or enter this key manually"** / **"Copy Discord Auth Key"** and save that Base32 key.
+4. Scan the QR code (or paste the same key) into your own authenticator app (2FAS, Ente Auth, Aegis, Google Authenticator, etc.) so you do not lock yourself out of your account.
+5. Enter the 6-digit code from your authenticator app into Discord to finish setup, and save your backup codes.
 
-1. Open Discord (Desktop, Web, or Mobile) and go to **User Settings -> My Account**.
-2. Under **Password and Authentication**, click **Enable Authenticator App**.
-3. Enter your Discord account password when prompted.
-4. On the QR code screen, look below the QR code for the manual setup key (labelled **"Or enter this key manually"** / **"Copy Discord Auth Key"**).
-5. Copy that setup key and save it temporarily.
-6. Still on the same screen, scan the QR code (or enter the same setup key) into your own authenticator app (such as Google Authenticator, 2FAS, Ente Auth, Aegis, or Authy) so you can still log in normally.
-7. Enter the 6-digit code shown by your authenticator app into Discord to finish enabling 2FA.
-8. Save Discord's backup codes somewhere safe.
+### If 2FA is already enabled
 
-### Option B: 2FA Is Already Enabled on Your Account
+Discord does not show your existing setup key again after activation. You can either:
 
-Discord does not display your existing TOTP secret again after setup. You have two choices:
+- Export the Base32 secret from your authenticator app (Ente Auth, 2FAS, Aegis, and Bitwarden all let you view it).
+- Remove Authenticator App in **User Settings -> My Account** and re-enable it following the steps above to get a fresh key.
 
-- **Export from your authenticator app**: Apps like **Ente Auth**, **2FAS**, **Aegis**, or **Bitwarden** let you view or export the Base32 secret for your existing Discord entry directly.
-- **Re-enable 2FA**: In **User Settings -> My Account**, click **Remove Authenticator App**, then follow **Option A** above to generate a fresh setup key and copy it before confirming.
+## Adding it to `config.toml`
 
----
-
-## Step 2: Add `totp_secret` to `config.toml`
-
-1. Open `config.toml` in a text editor.
-2. Under the `[vanity]` section, paste your Base32 setup key into `totp_secret`:
+Under `[vanity]`:
 
 ```toml
 [vanity]
@@ -67,16 +45,12 @@ totp_secret = "ABCD EFGH IJKL MNOP"
 password = ""
 ```
 
-- Spaces, hyphens (`-`), padding (`=`), and lowercase/uppercase letters are handled automatically.
-- You can leave `password = ""` empty once `totp_secret` is configured.
-- DVP validates `totp_secret` on startup and will exit immediately with a clear error if the key is malformed or shorter than 16 Base32 characters.
+Spaces, hyphens (`-`), padding (`=`), and letter casing are ignored. DVP validates `totp_secret` at startup and exits with an error if the key is malformed or shorter than 16 Base32 characters.
 
----
+## Check your system clock
 
-## Step 3: Verify Your System Clock
+TOTP runs on 30-second UTC windows. If your machine or VPS clock drifts by more than a few seconds, Discord will reject valid-looking codes.
 
-TOTP codes depend on your machine's UTC clock (30-second windows). If your PC or VPS clock drifts by more than a few seconds, Discord will reject generated codes.
-
-- **Linux (systemd)**: Run `timedatectl status` and make sure `System clock synchronized: yes`.
-- **Windows**: Open **Settings -> Time & language -> Date & time** and enable **Set time automatically**, then click **Sync now**.
-- **Android (Termux)**: Ensure **Automatic date & time** is enabled in Android system settings.
+- **Linux (systemd)**: run `timedatectl status` and check `System clock synchronized: yes`.
+- **Windows**: go to **Settings -> Time & language -> Date & time**, turn on **Set time automatically**, and click **Sync now**.
+- **Android (Termux)**: keep **Automatic date & time** enabled in Android settings.

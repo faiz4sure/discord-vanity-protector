@@ -36,7 +36,8 @@ Populate the required fields:
 - `selfbot.token`: Your Discord account token.
 - `selfbot.server_id`: The ID of the server to protect.
 - `vanity.code`: The vanity URL slug (e.g. `myserver`).
-- `vanity.password`: Your Discord account password (for automated MFA elevation).
+- `vanity.totp_secret`: your Discord 2FA Base32 setup key for automatic MFA (recommended; see `docs/2FA.md`).
+- `vanity.password`: your Discord account password (optional fallback if 2FA is not enabled).
 - `logging.webhook_url`: Discord webhook URL for incident alerts.
 
 ---

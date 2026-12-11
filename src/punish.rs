@@ -2,9 +2,10 @@
 // Copyright (c) 2026 Faiz
 
 use anyhow::Result;
-use serde_json::json;
 use std::time::Instant;
 use tracing::{debug, error, info};
+
+const ORIGIN: &str = "https://discord.com";
 
 pub async fn punish_executor(
     http_client: &wreq::Client,
@@ -21,13 +22,13 @@ pub async fn punish_executor(
     match action_lower.as_str() {
         "ban" => {
             let url = format!("https://discord.com/api/v9/guilds/{guild_id}/bans/{user_id}");
-            let payload = json!({ "delete_message_seconds": 0 });
 
             let resp = http_client
                 .put(&url)
                 .header("Content-Type", "application/json")
+                .header("Origin", ORIGIN)
                 .header("X-Audit-Log-Reason", reason)
-                .body(payload.to_string())
+                .body(r#"{"delete_message_seconds":0}"#)
                 .send()
                 .await?;
 
@@ -46,6 +47,7 @@ pub async fn punish_executor(
 
             let resp = http_client
                 .delete(&url)
+                .header("Origin", ORIGIN)
                 .header("X-Audit-Log-Reason", reason)
                 .send()
                 .await?;

@@ -1,6 +1,6 @@
 [package]
 name = "dvp"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 
 [lib]
@@ -8,21 +8,29 @@ name = "dvp"
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
-wreq = { version = "0.16.4", features = ["ws", "json", "brotli", "gzip", "zstd", "cookies"] }
-wreq-util = "0.2.1"
-tokio = { version = "1", features = ["full"] }
+wreq = { version = "0.16.1", features = ["json", "brotli", "gzip", "deflate", "zstd", "cookies"] }
+wreq-util = { git = "https://github.com/0x676e67/wreq-util", branch = "main", features = ["emulation", "emulation-chromium-pki", "ws"] }
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1"
 futures-util = "0.3"
-regex = "1"
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
 toml = "0.8"
 mimalloc = { version = "0.1.52", default-features = false }
 rand = "0.8"
+
+[patch.crates-io]
+wreq = { git = "https://github.com/0x676e67/wreq", rev = "b4114057bd7d5e0c1880ceab545bf726471de130" }
+btls = { git = "https://github.com/0x676e67/btls", rev = "8879c026b548c25441f83ff58b39d7e22ba1b5b1" }
+btls-sys = { git = "https://github.com/0x676e67/btls", rev = "8879c026b548c25441f83ff58b39d7e22ba1b5b1" }
+tokio-btls = { git = "https://github.com/0x676e67/btls", rev = "8879c026b548c25441f83ff58b39d7e22ba1b5b1" }
+http2 = { git = "https://github.com/0x676e67/http2", rev = "3219d38910c22105ea7fc5464696f26589432e9c" }
+netty = { git = "https://github.com/0x676e67/netty", rev = "314db585d85e7ea9c15535f458e7324b800fc702" }
 
 [profile.release]
 opt-level = 3

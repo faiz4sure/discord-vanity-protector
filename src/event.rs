@@ -1,11 +1,43 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Faiz
 
-use crate::{audit, config::Config, gateway::SessionState, notify, punish, revert};
-use serde_json::Value;
+use crate::{audit, config::Config, notify, punish, revert};
+use serde::Deserialize;
+use serde_json::value::RawValue;
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Instant;
 use tracing::{debug, info, warn};
+
+#[derive(Deserialize)]
+struct GuildUpdateData<'a> {
+    #[serde(default)]
+    id: &'a str,
+    #[serde(borrow)]
+    name: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    vanity_url_code: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize)]
+struct AuditLogEntryData<'a> {
+    #[serde(default)]
+    guild_id: &'a str,
+    #[serde(default)]
+    action_type: u64,
+    user_id: Option<&'a str>,
+    #[serde(default)]
+    changes: Vec<AuditLogChange<'a>>,
+}
+
+#[derive(Deserialize)]
+struct AuditLogChange<'a> {
+    #[serde(default)]
+    key: &'a str,
+    // other guild changes can be non-strings (ints, bools, arrays)
+    #[serde(borrow)]
+    new_value: Option<&'a RawValue>,
+}
 
 struct Context {
     guild_id: String,
@@ -17,26 +49,31 @@ struct Context {
     latency: u128,
 }
 
-// handle incoming guild update event
-pub async fn update(
-    payload: &Value,
-    session: &SessionState,
+pub fn update(
+    raw_d: &RawValue,
+    bot_user_id: &str,
     client: &Arc<wreq::Client>,
     config: &Arc<Config>,
 ) {
-    let start = Instant::now();
-    let d = match payload.get("d") {
-        Some(d) => d,
-        None => return,
-    };
-
-    let guild_id = d.get("id").and_then(|i| i.as_str()).unwrap_or_default();
-    if guild_id != config.selfbot.server_id {
+    let mode = config
+        .vanity
+        .as_ref()
+        .map(|v| v.mode.as_str())
+        .unwrap_or("audit");
+    if mode != "fast" && mode != "normal" {
         return;
     }
 
-    let server_name = d.get("name").and_then(|n| n.as_str()).map(str::to_string);
-    let new_vanity = d.get("vanity_url_code").and_then(|v| v.as_str());
+    let start = Instant::now();
+    let d: GuildUpdateData<'_> = match serde_json::from_str(raw_d.get()) {
+        Ok(v) => v,
+        Err(_) => return,
+    };
+
+    if d.id != config.selfbot.server_id {
+        return;
+    }
+
     let target = config
         .vanity
         .as_ref()
@@ -44,36 +81,37 @@ pub async fn update(
         .unwrap_or_default();
 
     if target.is_empty() {
-        debug!("guild update for {guild_id} ignored: vanity code not configured");
+        debug!(
+            "guild update for {} ignored: vanity code not configured",
+            d.id
+        );
         return;
     }
 
-    debug!("guild update event received for {guild_id}: vanity={new_vanity:?}");
+    debug!(
+        "guild update event received for {}: vanity={:?}",
+        d.id, d.vanity_url_code
+    );
 
-    if new_vanity == Some(target) {
+    if d.vanity_url_code.as_deref() == Some(target) {
         return;
     }
 
     warn!(
         "vanity change detected via guild_update: expected='{target}', current='{}'",
-        new_vanity.unwrap_or("none")
+        d.vanity_url_code.as_deref().unwrap_or("none")
     );
 
-    let mode = config
-        .vanity
-        .as_ref()
-        .map(|v| v.mode.as_str())
-        .unwrap_or("audit");
-
     let latency = start.elapsed().as_micros();
+    let server_name = d.name.map(Cow::into_owned);
+    let new_v = d.vanity_url_code.map(Cow::into_owned);
 
     match mode {
         "fast" => {
             let client = Arc::clone(client);
             let cfg = Arc::clone(config);
-            let g_id = guild_id.to_string();
+            let g_id = d.id.to_string();
             let v_code = target.to_string();
-            let new_v = new_vanity.map(str::to_string);
             let totp = config.vanity.as_ref().and_then(|v| v.totp_key.clone());
             let pwd = config.vanity.as_ref().and_then(|v| v.password.clone());
 
@@ -105,10 +143,9 @@ pub async fn update(
         "normal" => {
             let client = Arc::clone(client);
             let cfg = Arc::clone(config);
-            let g_id = guild_id.to_string();
+            let g_id = d.id.to_string();
             let v_code = target.to_string();
-            let new_v = new_vanity.map(str::to_string);
-            let self_id = session.bot_user_id.read().await.clone();
+            let self_id = bot_user_id.to_string();
 
             tokio::spawn(async move {
                 let exec = audit::fetch_latest_guild_update_executor(&client, &g_id)
@@ -132,65 +169,65 @@ pub async fn update(
     }
 }
 
-// handle incoming guild audit log entry create event
-pub async fn entry(
-    payload: &Value,
-    session: &SessionState,
+pub fn entry(
+    raw_d: &RawValue,
+    bot_user_id: &str,
     client: &Arc<wreq::Client>,
     config: &Arc<Config>,
 ) {
+    let mode = config
+        .vanity
+        .as_ref()
+        .map(|v| v.mode.as_str())
+        .unwrap_or("audit");
+    if mode != "audit" {
+        return;
+    }
+
     let start = Instant::now();
-    let d = match payload.get("d") {
-        Some(d) => d,
-        None => return,
+    let d: AuditLogEntryData<'_> = match serde_json::from_str(raw_d.get()) {
+        Ok(v) => v,
+        Err(_) => return,
     };
 
-    let guild_id = d
-        .get("guild_id")
-        .and_then(|g| g.as_str())
-        .unwrap_or_default();
-    if guild_id != config.selfbot.server_id {
+    if d.guild_id != config.selfbot.server_id {
         return;
     }
 
-    let action_type = d.get("action_type").and_then(|a| a.as_u64()).unwrap_or(0);
-    debug!("audit log entry for {guild_id}: action_type={action_type}");
+    debug!(
+        "audit log entry for {}: action_type={}",
+        d.guild_id, d.action_type
+    );
 
     // action type 1 is guild update
-    if action_type != 1 {
+    if d.action_type != 1 {
         return;
     }
 
-    let changes = d.get("changes").and_then(|c| c.as_array());
     let mut has_vanity = false;
     let mut new_vanity = None;
 
-    if let Some(arr) = changes {
-        for c in arr {
-            let key = c.get("key").and_then(|k| k.as_str()).unwrap_or("");
-            if key == "vanity_url_code" || key == "vanity_url" || key == "vanityURLCode" {
-                has_vanity = true;
-                new_vanity = c
-                    .get("new_value")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string);
-                break;
-            }
+    for c in &d.changes {
+        if c.key == "vanity_url_code" {
+            has_vanity = true;
+            new_vanity = c
+                .new_value
+                .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok());
+            break;
         }
     }
 
     if !has_vanity {
-        debug!("guild audit entry for {guild_id} does not contain vanity changes");
+        debug!(
+            "guild audit entry for {} does not contain vanity changes",
+            d.guild_id
+        );
         return;
     }
 
-    let executor = d
-        .get("user_id")
-        .and_then(|u| u.as_str())
-        .unwrap_or_default();
-    let self_id = session.bot_user_id.read().await.clone();
+    let executor = d.user_id.unwrap_or_default();
 
-    if executor.is_empty() || executor == self_id {
+    if executor.is_empty() || executor == bot_user_id {
         debug!("audit entry triggered by selfbot ({executor}), skipping");
         return;
     }
@@ -211,22 +248,13 @@ pub async fn entry(
         return;
     }
 
-    let mode = config
-        .vanity
-        .as_ref()
-        .map(|v| v.mode.as_str())
-        .unwrap_or("audit");
-
-    if mode != "audit" {
-        return;
-    }
-
     let latency = start.elapsed().as_micros();
     let client = Arc::clone(client);
     let cfg = Arc::clone(config);
-    let g_id = guild_id.to_string();
+    let g_id = d.guild_id.to_string();
     let v_code = target.to_string();
     let exec = Some(executor.to_string());
+    let self_id = bot_user_id.to_string();
 
     tokio::spawn(async move {
         let ctx = Context {
@@ -243,7 +271,6 @@ pub async fn entry(
     });
 }
 
-// execute revert and punishment checks
 async fn act(client: &wreq::Client, cfg: &Config, ctx: Context, self_id: &str) {
     let totp = cfg.vanity.as_ref().and_then(|v| v.totp_key.as_ref());
     let pwd = cfg.vanity.as_ref().and_then(|v| v.password.as_deref());
@@ -349,7 +376,6 @@ async fn act(client: &wreq::Client, cfg: &Config, ctx: Context, self_id: &str) {
     );
 }
 
-// dispatch webhook notification if configured
 fn alert(cfg: &Config, mut note: notify::AttackNotification) {
     let url = match cfg.logging.as_ref().and_then(|l| l.webhook_url.as_deref()) {
         Some(u) => u,

@@ -1,102 +1,87 @@
 # Discord Vanity Protector (DVP)
 
-A high-performance Discord vanity URL protector written in Rust. DVP continuously monitors your Discord server in real-time, instantly detects unauthorized vanity URL changes, automatically restores your vanity URL using 2FA TOTP verification (recommended) or account password fallback, and punishes attackers with zero delay.
+A Discord vanity URL protector written in Rust. DVP watches your server over the Discord Gateway, reverts unauthorized vanity changes as soon as they happen, and bans or kicks the account that touched it.
 
-DVP appears as an official Discord Windows Desktop client with full TLS emulation, preventing bot detection.
+DVP impersonates Discord Web on Windows (Chrome 157 TLS/HTTP2 profile, browser headers, `zlib-stream` gateway compression, and live web build metadata) rather than talking like a generic HTTP script.
 
----
+## What it does
 
-## Features
+- **Fast vanity reversion**: restores your vanity URL when someone unauthorized changes or removes it, with a 270-second in-memory MFA token cache.
+- **TOTP (recommended) and password MFA**: handles Discord's `60003` MFA challenge automatically using either a local 2FA TOTP secret key (recommended) or your account password.
+- **Concurrent punishment**: bans or kicks the attacker in parallel with the vanity revert.
+- **No Rust toolchain needed to run**: run a pre-compiled binary straight from [Releases](https://github.com/faiz4sure/discord-vanity-protector/releases), or launch with Python, Node.js, or Bun and the runner pulls the native library for your OS automatically.
+- **Background token monitor**: periodically checks `[selfbot]` token against `/users/@me` and fires a webhook alert if it dies.
+- **Reconnect and resume**: handles Gateway drops, zombie sockets, and session resumes without manual restarts.
 
-- **Instant Vanity Reversion**: Restores your vanity URL in milliseconds when an unauthorized change occurs.
-- **Automated 2FA (TOTP) Verification**: Generates 6-digit TOTP codes locally from your 2FA secret key to complete Discord MFA on-demand (recommended) and caches the security token in memory for 270 seconds.
-- **Concurrent Attacker Punishment**: Bans or kicks the attacker at the same instant the vanity is restored.
-- **Zero-Setup Run (No Rust Required)**: You can run DVP directly with Python, Node.js, or Bun — the runner automatically downloads the pre-built engine for your operating system.
-- **Desktop Client Impersonation**: Uses official Discord Windows Desktop headers, build numbers, and BoringSSL TLS fingerprints.
-- **Token Health Monitor**: Periodically verifies your account token in the background and sends an emergency webhook alert if it expires.
-- **24/7 Resilience**: Automatic reconnection and session resume during network drops or Discord gateway restarts.
+## Quick start
 
----
+### Option 1: Pre-compiled binary (easiest)
 
-## Quick Start
+No Git, Rust, Python, or Node.js required.
 
-### 1. Clone the Repository
+1. Download the binary for your platform from [Releases](https://github.com/faiz4sure/discord-vanity-protector/releases) (`dvp-windows-x86_64.exe`, `dvp-linux-x86_64`, `dvp-linux-aarch64`, `dvp-macos-aarch64`, or `dvp-macos-x86_64`).
+2. Download [`config.toml`](config.toml) into the same folder as the binary and fill in your token, server ID, vanity code, and MFA credentials (`totp_secret` or `password`).
+3. Run the binary from that folder:
+
+```bash
+# Windows (PowerShell / Command Prompt)
+.\dvp-windows-x86_64.exe
+
+# Linux / macOS
+chmod +x dvp-linux-x86_64
+./dvp-linux-x86_64
+```
+
+### Option 2: Clone and run with a script runner or Cargo
+
 ```bash
 git clone https://github.com/faiz4sure/discord-vanity-protector.git
 cd discord-vanity-protector
 ```
 
-### 2. Configure Settings
-Open `config.toml` in any text editor and fill in your details (your Discord account token, server ID, vanity code, account password, etc.). 
+Edit `config.toml` (every option is commented inside the file), then run with whichever runtime you already have installed:
 
-*Every setting has clear, detailed comments written inside `config.toml` explaining what it does.*
-
-### 3. Run
-
-You can run DVP using any of the following methods. On first launch, Python/Node/Bun will automatically download the pre-built native engine for your platform:
-
-#### Python
 ```bash
+# Python
 python3 main.py
-```
 
-#### Node.js
-```bash
-npm install
-node index.js
-```
+# Node.js
+npm install && node index.js
 
-#### Bun
-```bash
+# Bun
 bun run bun.ts
-```
 
-#### Standalone Binary (Rust)
-```bash
+# Build and run with Cargo
 cargo run --release
-# or run the downloaded binary directly:
-./dvp
 ```
 
----
+## Protection modes
 
-## Protection Modes
+Set `mode` under `[vanity]` in `config.toml`:
 
-You can select your preferred protection mode in `config.toml`:
+- `audit` (recommended): listens to `GUILD_AUDIT_LOG_ENTRY_CREATE` so it already knows who changed the vanity, then reverts and punishes in parallel.
+- `normal`: listens to `GUILD_UPDATE`, fetches the audit log over REST to find the executor, then reverts and punishes.
+- `fast`: reverts immediately on `GUILD_UPDATE` without waiting for audit logs or punishing anyone.
 
-- **`audit` (Recommended)**: Detects the attacker immediately through Discord audit log gateway events and executes both vanity recovery and attacker punishment simultaneously.
-- **`normal`**: Reverts the vanity URL upon server update events and looks up the attacker via audit log history.
-- **`fast`**: Reverts the vanity URL in sub-milliseconds without waiting to identify or punish the attacker (maximum speed recovery).
+## Docs
 
----
+- [MFA Setup (TOTP & Password)](docs/2FA.md): configuring `totp_secret` (recommended) or `password` for automatic MFA.
+- [Architecture & Pipeline](docs/ARCHITECTURE.md): engine flow and module breakdown.
+- [Building from Source](docs/BUILD.md): compiler flags and cross-compilation.
+- [Android (Termux) Guide](docs/ANDROID.md): running DVP on Android.
+- [Getting Your Token](docs/GET_TOKEN.md): how to grab your Discord account token.
 
-## Documentation
+## Support
 
-For deep-dive guides and architecture specifications:
+Hit a bug or weird Discord edge case? Drop by the support server or open an issue:
 
-- [Architecture & Pipeline](docs/ARCHITECTURE.md): Full end-to-end engine flow, Mermaid diagrams, and module breakdown.
-- [Building from Source](docs/BUILD.md): Compiler flags, cross-compilation, and release optimizations.
-- [Android (Termux) Guide](docs/ANDROID.md): Setup and running DVP on Android devices.
-- [Configuring 2FA / TOTP](docs/2FA.md): Recommended setup guide for automatic MFA vanity reversion using a TOTP secret key.
-- [Extracting Discord Token](docs/GET_TOKEN.md): Safe step-by-step tutorial on retrieving your account token.
-
----
-
-## Support & Community
-
-If you need help setting up, encounter unexpected errors, or have questions:
-
-- **Discord Support Server**: [https://discord.gg/nreK8UQwHW](https://discord.gg/nreK8UQwHW)
-- **GitHub Issues**: Open an issue on this repository.
-
----
+- Discord: [https://discord.gg/nreK8UQwHW](https://discord.gg/nreK8UQwHW)
+- GitHub Issues: open an issue in this repo.
 
 ## Disclaimer
 
-This tool is made strictly for vanity protection, not for harmful use. Automating user accounts is against Discord's Terms of Service, so use it at your own risk — the developer is not responsible for any bans or account issues.
-
----
+This is built for protecting your own server's vanity URL, not for messing with anyone else's. Automating user accounts is against Discord's Terms of Service, so use it at your own risk. If Discord decides to lock or ban your account, that is on you.
 
 ## License
 
-This project is licensed under the [GNU Affero General Public License v3.0](LICENSE).
+Licensed under the [GNU Affero General Public License v3.0](LICENSE).

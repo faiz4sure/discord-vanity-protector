@@ -25,9 +25,50 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  check-version:
+    name: Check Cargo.toml Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      should_release: ${{ steps.check.outputs.should_release }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check if release should run
+        id: check
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION=$(grep '^version =' Cargo.toml | head -n 1 | cut -d '"' -f 2)
+          fi
+          if [[ -z "$VERSION" ]]; then
+            echo "Failed to resolve release version"
+            exit 1
+          fi
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" || "${{ github.ref }}" == refs/tags/v* ]]; then
+            echo "should_release=true" >> $GITHUB_OUTPUT
+          elif git rev-parse "refs/tags/v${VERSION}" >/dev/null 2>&1; then
+            echo "Tag v${VERSION} already exists; skipping release."
+            echo "should_release=false" >> $GITHUB_OUTPUT
+          else
+            echo "New version v${VERSION} detected in Cargo.toml; triggering release."
+            echo "should_release=true" >> $GITHUB_OUTPUT
+          fi
+
   build:
     name: Build (${{ matrix.target }})
+    needs: check-version
+    if: needs.check-version.outputs.should_release == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -122,18 +163,12 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: build
+    needs: [check-version, build]
+    if: needs.check-version.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Extract version from Cargo.toml
-        id: get_version
-        run: |
-          VERSION=$(grep '^version =' Cargo.toml | head -n 1 | cut -d '"' -f 2)
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "Cargo.toml Version: $VERSION"
 
       - name: Download all build artifacts
         uses: actions/download-artifact@v4
@@ -149,7 +184,7 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: "Release v${{ steps.get_version.outputs.version }}"
-          tag_name: "v${{ steps.get_version.outputs.version }}"
+          name: "Release v${{ needs.check-version.outputs.version }}"
+          tag_name: "v${{ needs.check-version.outputs.version }}"
           files: dist/*
           generate_release_notes: true
