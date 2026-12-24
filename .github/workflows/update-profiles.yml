@@ -59,10 +59,16 @@ jobs:
           export RAMA_TLS_CRT="$(base64 -w0 /tmp/fp.crt)"
           SPKI="$(openssl x509 -in /tmp/fp.crt -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64 -w0)"
 
-          /tmp/rama serve fp --secure --http-version auto --bind 127.0.0.1:8443 >/tmp/rama-fp.log 2>&1 &
+          /tmp/rama serve fp --secure --http-version auto --bind 127.0.0.1:8443 </dev/null >/tmp/rama-fp.log 2>&1 &
           RAMA_PID=$!
-          trap 'kill $RAMA_PID 2>/dev/null || true' EXIT
+          cleanup() {
+            pkill -9 -f 'chrome|Xvfb' 2>/dev/null || true
+            kill $RAMA_PID 2>/dev/null || true
+            wait $RAMA_PID 2>/dev/null || true
+          }
+          trap cleanup EXIT
 
+          echo "[fp] waiting for rama serve fp..."
           for _ in $(seq 1 30); do
             if curl -sk --max-time 2 https://127.0.0.1:8443/consent >/dev/null 2>&1; then
               break
@@ -73,15 +79,24 @@ jobs:
           COMMON_FLAGS="--no-sandbox --no-first-run --no-default-browser-check --disable-gpu --ignore-certificate-errors-spki-list=${SPKI}"
 
           # pass 1: tcp tls + http/2 + http/1.1 + websocket
+          echo "[fp] pass 1: tcp/h2"
           PROFILE_TCP="$(mktemp -d)"
-          timeout 15s xvfb-run -a google-chrome $COMMON_FLAGS --user-data-dir="$PROFILE_TCP" "https://127.0.0.1:8443/report" || true
+          timeout -k 5s 15s xvfb-run -a google-chrome $COMMON_FLAGS --user-data-dir="$PROFILE_TCP" "https://127.0.0.1:8443/report" </dev/null >/tmp/chrome-tcp.log 2>&1 || true
+          pkill -9 -f 'chrome|Xvfb' 2>/dev/null || true
 
           # pass 2: quic + tls-quic + http/3
+          echo "[fp] pass 2: quic/h3"
           PROFILE_QUIC="$(mktemp -d)"
-          timeout 15s xvfb-run -a google-chrome $COMMON_FLAGS --enable-quic --origin-to-force-quic-on=127.0.0.1:8443 --user-data-dir="$PROFILE_QUIC" "https://127.0.0.1:8443/report" || true
+          timeout -k 5s 15s xvfb-run -a google-chrome $COMMON_FLAGS --enable-quic --origin-to-force-quic-on=127.0.0.1:8443 --user-data-dir="$PROFILE_QUIC" "https://127.0.0.1:8443/report" </dev/null >/tmp/chrome-quic.log 2>&1 || true
+          pkill -9 -f 'chrome|Xvfb' 2>/dev/null || true
 
-          sleep 3
-          /tmp/rama ua export --replace --output chrome-linux.json
+          sleep 2
+          echo "[fp] exporting chrome-linux.json"
+          if ! /tmp/rama ua export -v --replace --output chrome-linux.json; then
+            echo "[fp] rama-fp.log:"
+            tail -n 50 /tmp/rama-fp.log || true
+            exit 1
+          fi
           jq -e '.profiles | length >= 1' chrome-linux.json >/dev/null
           jq -r '.profiles[].user_agent // empty' chrome-linux.json || true
 
@@ -99,7 +114,12 @@ jobs:
       - name: Ensure latest stable Google Chrome
         shell: pwsh
         run: |
-          choco upgrade googlechrome -y --no-progress
+          $msi = "$env:RUNNER_TEMP\chrome.msi"
+          Invoke-WebRequest -Uri "https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi" -OutFile $msi
+          $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$msi`" /qn /norestart"
+          if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) {
+            throw "Chrome MSI install failed with exit code $($p.ExitCode)"
+          }
           (Get-Item "C:\Program Files\Google\Chrome\Application\chrome.exe").VersionInfo.ProductVersion
 
       - name: Start local PostgreSQL
@@ -141,10 +161,15 @@ jobs:
           export RAMA_TLS_CRT="$(base64 -w0 /tmp/fp.crt)"
           SPKI="$(openssl x509 -in /tmp/fp.crt -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64 -w0)"
 
-          "$RAMA_EXE" serve fp --secure --http-version auto --bind 127.0.0.1:8443 >/tmp/rama-fp.log 2>&1 &
+          "$RAMA_EXE" serve fp --secure --http-version auto --bind 127.0.0.1:8443 </dev/null >/tmp/rama-fp.log 2>&1 &
           RAMA_PID=$!
-          trap 'kill $RAMA_PID 2>/dev/null || true' EXIT
+          cleanup() {
+            taskkill //F //T //IM chrome.exe 2>/dev/null || true
+            kill $RAMA_PID 2>/dev/null || true
+          }
+          trap cleanup EXIT
 
+          echo "[fp] waiting for rama serve fp..."
           for _ in $(seq 1 30); do
             if curl -sk --max-time 2 https://127.0.0.1:8443/consent >/dev/null 2>&1; then
               break
@@ -155,22 +180,30 @@ jobs:
           COMMON_FLAGS="--no-first-run --no-default-browser-check --ignore-certificate-errors-spki-list=${SPKI}"
 
           # pass 1: tcp tls + http/2 + http/1.1 + websocket
+          echo "[fp] pass 1: tcp/h2"
           PROFILE_TCP="$(cygpath -w "$(mktemp -d)")"
-          "$CHROME_EXE" $COMMON_FLAGS --user-data-dir="$PROFILE_TCP" "https://127.0.0.1:8443/report" &
+          "$CHROME_EXE" $COMMON_FLAGS --user-data-dir="$PROFILE_TCP" "https://127.0.0.1:8443/report" </dev/null >/tmp/chrome-tcp.log 2>&1 &
           CPID=$!
           sleep 15
           taskkill //F //T //IM chrome.exe 2>/dev/null || kill $CPID 2>/dev/null || true
 
           # pass 2: quic + tls-quic + http/3
+          echo "[fp] pass 2: quic/h3"
           PROFILE_QUIC="$(cygpath -w "$(mktemp -d)")"
-          "$CHROME_EXE" $COMMON_FLAGS --enable-quic --origin-to-force-quic-on=127.0.0.1:8443 --user-data-dir="$PROFILE_QUIC" "https://127.0.0.1:8443/report" &
+          "$CHROME_EXE" $COMMON_FLAGS --enable-quic --origin-to-force-quic-on=127.0.0.1:8443 --user-data-dir="$PROFILE_QUIC" "https://127.0.0.1:8443/report" </dev/null >/tmp/chrome-quic.log 2>&1 &
           CPID=$!
           sleep 15
           taskkill //F //T //IM chrome.exe 2>/dev/null || kill $CPID 2>/dev/null || true
 
-          sleep 3
-          "$RAMA_EXE" ua export --replace --output chrome-windows.json
+          sleep 2
+          echo "[fp] exporting chrome-windows.json"
+          if ! "$RAMA_EXE" ua export -v --replace --output chrome-windows.json; then
+            echo "[fp] rama-fp.log:"
+            tail -n 50 /tmp/rama-fp.log || true
+            exit 1
+          fi
           jq -e '.profiles | length >= 1' chrome-windows.json >/dev/null
+          jq -r '.profiles[].user_agent // empty' chrome-windows.json || true
 
       - name: Upload Windows profile artifact
         uses: actions/upload-artifact@v4
