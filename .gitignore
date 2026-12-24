@@ -7,3 +7,9 @@
 package-lock.json
 node_modules/
 my-docs/
+cookies.json
+cookies.json.tmp
+sessions.json
+sessions.json.tmp
+chrome_profile_*.json
+chrome_profile_*.json.tmp

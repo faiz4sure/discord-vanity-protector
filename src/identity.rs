@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Faiz
 
-use crate::build::{CHROME_VERSION, WEB_SEC_CH_UA, WEB_USER_AGENT, WebBuild};
+use crate::build::{WebBuild, chrome_profile_metadata};
+use crate::config::ClientOs;
 use base64::Engine;
 use serde::Serialize;
 use uuid::Uuid;
@@ -14,8 +15,8 @@ pub struct WebSuperProperties {
     pub device_model_name: &'static str,
     pub system_locale: &'static str,
     pub has_client_mods: bool,
-    pub browser_user_agent: &'static str,
-    pub browser_version: &'static str,
+    pub browser_user_agent: String,
+    pub browser_version: String,
     pub os_version: &'static str,
     pub referrer: &'static str,
     pub referring_domain: &'static str,
@@ -40,14 +41,20 @@ pub struct WebGatewayProperties {
 
 #[derive(Debug, Clone)]
 pub struct WebIdentity {
-    pub user_agent: &'static str,
-    pub sec_ch_ua: &'static str,
+    pub os: ClientOs,
+    pub user_agent: String,
+    pub sec_ch_ua: String,
+    pub sec_ch_ua_platform: &'static str,
     pub encoded_super_properties: String,
     pub gateway_properties: WebGatewayProperties,
     pub initialization_timestamp_ms: u64,
 }
 
-pub fn create_web_identity(build: &WebBuild) -> WebIdentity {
+pub fn user_agent_for_os(os: ClientOs) -> String {
+    chrome_profile_metadata(os).1
+}
+
+pub fn create_web_identity(build: &WebBuild, os: ClientOs) -> WebIdentity {
     let client_launch_id = Uuid::new_v4().to_string();
     let client_heartbeat_session_id = Uuid::new_v4().to_string();
     let launch_signature = generate_launch_signature();
@@ -56,16 +63,22 @@ pub fn create_web_identity(build: &WebBuild) -> WebIdentity {
         .unwrap_or_default()
         .as_millis() as u64;
 
+    let (browser_version, user_agent, sec_ch_ua) = chrome_profile_metadata(os);
+    let (os_name, os_version, sec_ch_ua_platform) = match os {
+        ClientOs::Windows => ("Windows", "10", "\"Windows\""),
+        ClientOs::Linux => ("Linux", "", "\"Linux\""),
+    };
+
     let super_props = WebSuperProperties {
-        os: "Windows",
+        os: os_name,
         browser: "Chrome",
         device: "",
         device_model_name: "",
         system_locale: "en-US",
         has_client_mods: false,
-        browser_user_agent: WEB_USER_AGENT,
-        browser_version: CHROME_VERSION,
-        os_version: "10",
+        browser_user_agent: user_agent.clone(),
+        browser_version,
+        os_version,
         referrer: "",
         referring_domain: "",
         referrer_current: "",
@@ -90,8 +103,10 @@ pub fn create_web_identity(build: &WebBuild) -> WebIdentity {
     };
 
     WebIdentity {
-        user_agent: WEB_USER_AGENT,
-        sec_ch_ua: WEB_SEC_CH_UA,
+        os,
+        user_agent,
+        sec_ch_ua,
+        sec_ch_ua_platform,
         encoded_super_properties,
         gateway_properties,
         initialization_timestamp_ms,

@@ -1,0 +1,209 @@
+name: Update Chrome Profiles
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  RAMA_VERSION: "0.5.0"
+
+jobs:
+  capture-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: rama
+          POSTGRES_DB: rama_fp
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Install latest stable Google Chrome and xvfb
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb curl xz-utils openssl jq
+          curl -fsSL https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -o /tmp/chrome.deb
+          sudo apt-get install -y -qq /tmp/chrome.deb
+          google-chrome --version
+
+      - name: Download rama CLI
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/plabayo/rama/releases/download/rama-${RAMA_VERSION}/rama.x86_64-unknown-linux-gnu.tar.xz" -o /tmp/rama.tar.xz
+          tar -xf /tmp/rama.tar.xz -C /tmp
+          chmod +x /tmp/rama
+          /tmp/rama --version
+
+      - name: Capture Linux Chrome TLS/H2/H3 profile
+        env:
+          RAMA_FP_DATABASE_URL: postgres://postgres:rama@127.0.0.1:5432/rama_fp
+        run: |
+          set -euo pipefail
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+            -keyout /tmp/fp.key -out /tmp/fp.crt -days 1 -nodes \
+            -subj "/CN=127.0.0.1" -addext "subjectAltName=IP:127.0.0.1,DNS:localhost"
+          export RAMA_TLS_KEY="$(base64 -w0 /tmp/fp.key)"
+          export RAMA_TLS_CRT="$(base64 -w0 /tmp/fp.crt)"
+          SPKI="$(openssl x509 -in /tmp/fp.crt -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64 -w0)"
+
+          /tmp/rama serve fp --secure --http-version auto --bind 127.0.0.1:8443 >/tmp/rama-fp.log 2>&1 &
+          RAMA_PID=$!
+          trap 'kill $RAMA_PID 2>/dev/null || true' EXIT
+
+          for _ in $(seq 1 30); do
+            if curl -sk --max-time 2 https://127.0.0.1:8443/consent >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          COMMON_FLAGS="--no-sandbox --no-first-run --no-default-browser-check --disable-gpu --ignore-certificate-errors-spki-list=${SPKI}"
+
+          # pass 1: tcp tls + http/2 + http/1.1 + websocket
+          PROFILE_TCP="$(mktemp -d)"
+          timeout 15s xvfb-run -a google-chrome $COMMON_FLAGS --user-data-dir="$PROFILE_TCP" "https://127.0.0.1:8443/report" || true
+
+          # pass 2: quic + tls-quic + http/3
+          PROFILE_QUIC="$(mktemp -d)"
+          timeout 15s xvfb-run -a google-chrome $COMMON_FLAGS --enable-quic --origin-to-force-quic-on=127.0.0.1:8443 --user-data-dir="$PROFILE_QUIC" "https://127.0.0.1:8443/report" || true
+
+          sleep 3
+          /tmp/rama ua export --replace --output chrome-linux.json
+          jq -e '.profiles | length >= 1' chrome-linux.json >/dev/null
+          jq -r '.profiles[].user_agent // empty' chrome-linux.json || true
+
+      - name: Upload Linux profile artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chrome-linux
+          path: chrome-linux.json
+          if-no-files-found: error
+
+  capture-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Ensure latest stable Google Chrome
+        shell: pwsh
+        run: |
+          choco upgrade googlechrome -y --no-progress
+          (Get-Item "C:\Program Files\Google\Chrome\Application\chrome.exe").VersionInfo.ProductVersion
+
+      - name: Start local PostgreSQL
+        shell: pwsh
+        run: |
+          $pgBin = Get-ChildItem -Path "C:\Program Files\PostgreSQL" -Filter "initdb.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty DirectoryName
+          if (-not $pgBin) {
+            choco install postgresql16 -y --no-progress --params '/Password:rama'
+            $pgBin = Get-ChildItem -Path "C:\Program Files\PostgreSQL" -Filter "initdb.exe" -Recurse | Select-Object -First 1 -ExpandProperty DirectoryName
+          }
+          Write-Host "Using Postgres at $pgBin"
+          $pgData = "$env:RUNNER_TEMP\pgdata"
+          & "$pgBin\initdb.exe" -D $pgData -U postgres --auth=trust --encoding=UTF8
+          & "$pgBin\pg_ctl.exe" -D $pgData -l "$env:RUNNER_TEMP\pg.log" -o "-p 5432" start
+          & "$pgBin\createdb.exe" -U postgres -h 127.0.0.1 -p 5432 rama_fp
+          "$pgBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Download rama CLI
+        shell: pwsh
+        run: |
+          $url = "https://github.com/plabayo/rama/releases/download/rama-$($env:RAMA_VERSION)/rama.x86_64-pc-windows-msvc.zip"
+          Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP\rama.zip"
+          Expand-Archive -Path "$env:RUNNER_TEMP\rama.zip" -DestinationPath "$env:RUNNER_TEMP\rama" -Force
+          & "$env:RUNNER_TEMP\rama\rama.exe" --version
+
+      - name: Capture Windows Chrome TLS/H2/H3 profile
+        shell: bash
+        env:
+          RAMA_FP_DATABASE_URL: postgres://postgres@127.0.0.1:5432/rama_fp
+        run: |
+          set -euo pipefail
+          RAMA_EXE="$(cygpath -u "$RUNNER_TEMP")/rama/rama.exe"
+          CHROME_EXE="/c/Program Files/Google/Chrome/Application/chrome.exe"
+
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+            -keyout /tmp/fp.key -out /tmp/fp.crt -days 1 -nodes \
+            -subj "/CN=127.0.0.1" -addext "subjectAltName=IP:127.0.0.1,DNS:localhost"
+          export RAMA_TLS_KEY="$(base64 -w0 /tmp/fp.key)"
+          export RAMA_TLS_CRT="$(base64 -w0 /tmp/fp.crt)"
+          SPKI="$(openssl x509 -in /tmp/fp.crt -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64 -w0)"
+
+          "$RAMA_EXE" serve fp --secure --http-version auto --bind 127.0.0.1:8443 >/tmp/rama-fp.log 2>&1 &
+          RAMA_PID=$!
+          trap 'kill $RAMA_PID 2>/dev/null || true' EXIT
+
+          for _ in $(seq 1 30); do
+            if curl -sk --max-time 2 https://127.0.0.1:8443/consent >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          COMMON_FLAGS="--no-first-run --no-default-browser-check --ignore-certificate-errors-spki-list=${SPKI}"
+
+          # pass 1: tcp tls + http/2 + http/1.1 + websocket
+          PROFILE_TCP="$(cygpath -w "$(mktemp -d)")"
+          "$CHROME_EXE" $COMMON_FLAGS --user-data-dir="$PROFILE_TCP" "https://127.0.0.1:8443/report" &
+          CPID=$!
+          sleep 15
+          taskkill //F //T //IM chrome.exe 2>/dev/null || kill $CPID 2>/dev/null || true
+
+          # pass 2: quic + tls-quic + http/3
+          PROFILE_QUIC="$(cygpath -w "$(mktemp -d)")"
+          "$CHROME_EXE" $COMMON_FLAGS --enable-quic --origin-to-force-quic-on=127.0.0.1:8443 --user-data-dir="$PROFILE_QUIC" "https://127.0.0.1:8443/report" &
+          CPID=$!
+          sleep 15
+          taskkill //F //T //IM chrome.exe 2>/dev/null || kill $CPID 2>/dev/null || true
+
+          sleep 3
+          "$RAMA_EXE" ua export --replace --output chrome-windows.json
+          jq -e '.profiles | length >= 1' chrome-windows.json >/dev/null
+
+      - name: Upload Windows profile artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chrome-windows
+          path: chrome-windows.json
+          if-no-files-found: error
+
+  publish:
+    runs-on: ubuntu-latest
+    needs: [capture-linux, capture-windows]
+    steps:
+      - name: Download captured profiles
+        uses: actions/download-artifact@v4
+        with:
+          path: profiles
+          merge-multiple: true
+
+      - name: Publish rolling chrome-profiles release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="chrome-profiles"
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --repo "${{ github.repository }}" \
+              --title "Chrome Emulation Profiles" \
+              --notes "Rolling desktop Chrome TLS/H2/H3 profiles for Windows and Linux captured via rama-cli." \
+              --prerelease
+          fi
+          gh release upload "$TAG" \
+            profiles/chrome-linux.json \
+            profiles/chrome-windows.json \
+            --repo "${{ github.repository }}" \
+            --clobber

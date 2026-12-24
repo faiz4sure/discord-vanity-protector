@@ -12,8 +12,12 @@
 # ------------------------------------------------------------------------------
 [selfbot]
 # YOUR DISCORD USER ACCOUNT TOKEN (NEVER SHARE THIS WITH ANYONE!)
-# How to get: Open Discord in browser > Ctrl+Shift+I > Application > Local Storage > token
+# See docs/GET_TOKEN.md for how to grab it.
 token = ""
+
+# OS profile & auth handoff settings: see docs/HANDOFF.md
+os = "windows"
+handoff = false
 
 # SERVER ID TO PROTECT
 # Right-click your server icon > Copy Server ID
@@ -82,18 +86,5 @@ level = "info"
 
 # DISCORD WEBHOOK URL FOR INCIDENT & TOKEN ALERTS
 # Single Webhook URL to receive alerts for vanity security incidents, punishment logs,
-# and token health failures. Leave empty ("") if not using webhooks.
+# and token authentication failures. Leave empty ("") if not using webhooks.
 webhook_url = ""
-
-
-# ------------------------------------------------------------------------------
-# TOKEN HEALTH VALIDATOR (BACKGROUND MONITOR)
-# ------------------------------------------------------------------------------
-[token_validator]
-# ENABLE PERIODIC BACKGROUND TOKEN HEALTH CHECK
-# Periodically tests your token against Discord API to ensure the selfbot token is active.
-enabled = true
-
-# CHECK INTERVAL (IN HOURS)
-# Default: 2.0 (checks token health every 2 hours)
-interval_hours = 2.0

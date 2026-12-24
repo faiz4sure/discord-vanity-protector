@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="960" height="560" viewBox="0 0 960 560" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="dvp-system-topology-title dvp-system-topology-desc" id="dvp-system-topology-root">
+  <title id="dvp-system-topology-title">DVP System Topology and Runtime Boundaries</title>
+  <desc id="dvp-system-topology-desc">Architecture diagram showing DVP startup READY gate, reactive vanity defense pipeline, session and cookie persistence, and Discord REST integration over rama 0.5.0.</desc>
+  <defs>
+    <style>@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500;600&amp;display=swap');
+    #dvp-system-topology-root { font-family: 'Geist', system-ui, sans-serif; color: #2d3142; }</style>
+    <marker id="dvp-system-topology-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+    <marker id="dvp-system-topology-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
+    <marker id="dvp-system-topology-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+  </defs>
+  <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+  <rect x="36" y="40" width="568" height="332" rx="8" fill="#2d3142" stroke="#2d3142" stroke-width="0.8" fill-opacity="0.02" stroke-opacity="0.10"/>
+  <rect x="52" y="44" width="160" height="12" rx="2" fill="#f5f5f5"/>
+  <text x="132" y="53" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">REACTIVE DEFENSE ENGINE</text>
+
+  <rect x="644" y="40" width="280" height="332" rx="8" fill="#2d3142" stroke="#2d3142" stroke-width="0.8" fill-opacity="0.02" stroke-opacity="0.10"/>
+  <rect x="660" y="44" width="156" height="12" rx="2" fill="#f5f5f5"/>
+  <text x="738" y="53" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">IDENTITY, STATE &amp; ALERTS</text>
+
+  <line x1="160" y1="144" x2="160" y2="196" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#dvp-system-topology-arrow)"/>
+  <rect x="168" y="164" width="72" height="12" rx="2" fill="#f5f5f5"/>
+  <text x="204" y="173" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">READY GATE</text>
+
+  <line x1="268" y1="112" x2="668" y2="112" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#dvp-system-topology-arrow)"/>
+  <rect x="424" y="92" width="88" height="12" rx="2" fill="#f5f5f5"/>
+  <text x="468" y="101" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">RESOLVE TOKEN</text>
+
+  <line x1="268" y1="228" x2="368" y2="228" stroke="#bf4520" stroke-width="1.2" marker-end="url(#dvp-system-topology-arrow-accent)"/>
+  <rect x="288" y="208" width="60" height="12" rx="2" fill="#f5f5f5"/>
+  <text x="318" y="217" fill="#bf4520" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">DISPATCH</text>
+
+  <line x1="476" y1="260" x2="476" y2="296" stroke="#bf4520" stroke-width="1.2" marker-end="url(#dvp-system-topology-arrow-accent)"/>
+  <rect x="484" y="272" width="44" height="12" rx="2" fill="#f5f5f5"/>
+  <text x="506" y="281" fill="#bf4520" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">JOIN!</text>
+
+  <line x1="476" y1="360" x2="476" y2="412" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#dvp-system-topology-arrow-link)"/>
+  <rect x="484" y="380" width="80" height="12" rx="2" fill="#f5f5f5"/>
+  <text x="524" y="389" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">PATCH / BAN</text>
+
+  <line x1="784" y1="144" x2="784" y2="196" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#dvp-system-topology-arrow)"/>
+  <rect x="792" y="164" width="76" height="12" rx="2" fill="#f5f5f5"/>
+  <text x="830" y="173" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">0600 CACHE</text>
+
+  <line x1="584" y1="328" x2="668" y2="328" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#dvp-system-topology-arrow)"/>
+  <rect x="604" y="308" width="44" height="12" rx="2" fill="#f5f5f5"/>
+  <text x="626" y="317" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">ALERT</text>
+
+  <path d="M 160,260 V 328 H 360" fill="none" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3"/>
+  <rect x="168" y="308" width="128" height="12" rx="2" fill="#f5f5f5"/>
+  <text x="232" y="317" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">4003 / 4004 FATAL</text>
+
+  <path d="M 784,360 V 436 Q 784,444 776,444 H 584" fill="none" stroke="#2e5aa8" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#dvp-system-topology-arrow-link)"/>
+  <rect x="654" y="424" width="60" height="12" rx="2" fill="#f5f5f5"/>
+  <text x="684" y="433" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">WEBHOOKS</text>
+
+  <g>
+    <rect x="52" y="80" width="216" height="64" rx="6" fill="#f5f5f5"/>
+    <rect x="52" y="80" width="216" height="64" rx="6" fill="#4f5d75" stroke="#5a6580" stroke-width="1" fill-opacity="0.10"/>
+    <rect x="60" y="86" width="36" height="12" rx="2" fill="none" stroke="#5a6580" stroke-width="0.8" stroke-opacity="0.40"/>
+    <text x="78" y="95" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">BOOT</text>
+    <text x="160" y="116" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Entrypoint &amp; Config</text>
+    <text x="160" y="132" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">main.rs · ffi.rs · config.toml</text>
+  </g>
+  <g>
+    <rect x="52" y="196" width="216" height="64" rx="6" fill="#f5f5f5"/>
+    <rect x="52" y="196" width="216" height="64" rx="6" fill="#bf4520" stroke="#bf4520" stroke-width="1" fill-opacity="0.08"/>
+    <rect x="60" y="202" width="32" height="12" rx="2" fill="none" stroke="#bf4520" stroke-width="0.8" stroke-opacity="0.40"/>
+    <text x="76" y="211" fill="#bf4520" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">WSS</text>
+    <text x="160" y="232" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Gateway Runner</text>
+    <text x="160" y="248" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">wss v9 · zlib-stream · no cookies</text>
+  </g>
+  <g>
+    <rect x="368" y="196" width="216" height="64" rx="6" fill="#f5f5f5"/>
+    <rect x="368" y="196" width="216" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <rect x="376" y="202" width="44" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.35"/>
+    <text x="398" y="211" fill="#4f5d75" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">ROUTE</text>
+    <text x="476" y="232" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Event Router</text>
+    <text x="476" y="248" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">event.rs · audit/normal/fast</text>
+  </g>
+  <g>
+    <rect x="368" y="296" width="216" height="64" rx="6" fill="#f5f5f5"/>
+    <rect x="368" y="296" width="216" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <rect x="376" y="302" width="32" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.35"/>
+    <text x="392" y="311" fill="#4f5d75" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">ACT</text>
+    <text x="476" y="332" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Revert &amp; Punish</text>
+    <text x="476" y="348" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">AccountClient · 270s MFA</text>
+  </g>
+  <g>
+    <rect x="368" y="412" width="216" height="64" rx="6" fill="#f5f5f5"/>
+    <rect x="368" y="412" width="216" height="64" rx="6" fill="#2d3142" stroke="#2d3142" stroke-width="1" fill-opacity="0.03" stroke-opacity="0.30"/>
+    <rect x="376" y="418" width="32" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.30"/>
+    <text x="392" y="427" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">EXT</text>
+    <text x="476" y="448" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Discord REST v9</text>
+    <text x="476" y="464" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">HTTP/3 + H2 · rama 0.5.0</text>
+  </g>
+  <g>
+    <rect x="668" y="80" width="232" height="64" rx="6" fill="#f5f5f5"/>
+    <rect x="668" y="80" width="232" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+    <rect x="676" y="86" width="52" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.35"/>
+    <text x="702" y="95" fill="#4f5d75" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">PROFILE</text>
+    <text x="784" y="116" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Session &amp; Profile</text>
+    <text x="784" y="132" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">handoff · chrome-profiles</text>
+  </g>
+  <g>
+    <rect x="668" y="196" width="232" height="64" rx="6" fill="#f5f5f5"/>
+    <rect x="668" y="196" width="232" height="64" rx="6" fill="#2d3142" stroke="#4f5d75" stroke-width="1" fill-opacity="0.05"/>
+    <rect x="676" y="202" width="44" height="12" rx="2" fill="none" stroke="#4f5d75" stroke-width="0.8" stroke-opacity="0.40"/>
+    <text x="698" y="211" fill="#4f5d75" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">STORE</text>
+    <text x="784" y="232" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Disk Persistence</text>
+    <text x="784" y="248" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">sessions.json · cookies.json</text>
+  </g>
+  <g>
+    <rect x="668" y="296" width="232" height="64" rx="6" fill="#f5f5f5"/>
+    <rect x="668" y="296" width="232" height="64" rx="6" fill="#2d3142" stroke="#4f5d75" stroke-width="1" fill-opacity="0.05"/>
+    <rect x="676" y="302" width="48" height="12" rx="2" fill="none" stroke="#4f5d75" stroke-width="0.8" stroke-opacity="0.40"/>
+    <text x="700" y="311" fill="#4f5d75" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">NOTIFY</text>
+    <text x="784" y="332" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Webhook Alerts</text>
+    <text x="784" y="348" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">attacks · 4003/4004 auth</text>
+  </g>
+
+  <line x1="40" y1="508" x2="920" y2="508" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.12"/>
+  <text x="40" y="524" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">LEGEND</text>
+  <rect x="120" y="516" width="12" height="10" rx="2" fill="#bf4520" stroke="#bf4520" stroke-width="1" fill-opacity="0.08"/>
+  <text x="142" y="524" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.04em">Focal Runtime</text>
+  <rect x="251" y="516" width="12" height="10" rx="2" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+  <text x="273" y="524" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.04em">Core Module</text>
+  <rect x="375" y="516" width="12" height="10" rx="2" fill="#2d3142" stroke="#4f5d75" stroke-width="1" fill-opacity="0.05"/>
+  <text x="397" y="524" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.04em">Persisted / Notify</text>
+  <line x1="528" y1="521" x2="544" y2="521" stroke="#bf4520" stroke-width="1.2" marker-end="url(#dvp-system-topology-arrow-accent)"/>
+  <text x="550" y="524" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.04em">Hot Defense</text>
+  <line x1="652" y1="521" x2="668" y2="521" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#dvp-system-topology-arrow-link)"/>
+  <text x="674" y="524" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.04em">Discord REST</text>
+  <line x1="776" y1="521" x2="792" y2="521" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#dvp-system-topology-arrow)"/>
+  <text x="798" y="524" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.04em">Async / Alert</text>
+</svg>

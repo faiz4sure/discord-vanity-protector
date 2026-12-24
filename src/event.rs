@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Faiz
 
-use crate::{audit, config::Config, notify, punish, revert};
+use crate::{account::AccountClient, audit, config::Config, notify, punish, revert};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::borrow::Cow;
@@ -52,7 +52,7 @@ struct Context {
 pub fn update(
     raw_d: &RawValue,
     bot_user_id: &str,
-    client: &Arc<wreq::Client>,
+    account: &Arc<AccountClient>,
     config: &Arc<Config>,
 ) {
     let mode = config
@@ -108,18 +108,15 @@ pub fn update(
 
     match mode {
         "fast" => {
-            let client = Arc::clone(client);
+            let account = Arc::clone(account);
             let cfg = Arc::clone(config);
             let g_id = d.id.to_string();
             let v_code = target.to_string();
-            let totp = config.vanity.as_ref().and_then(|v| v.totp_key.clone());
-            let pwd = config.vanity.as_ref().and_then(|v| v.password.clone());
 
             tokio::spawn(async move {
-                let ok =
-                    revert::revert_vanity(&client, &g_id, &v_code, totp.as_ref(), pwd.as_deref())
-                        .await
-                        .unwrap_or(false);
+                let ok = revert::revert_vanity(&account, &g_id, &v_code)
+                    .await
+                    .unwrap_or(false);
 
                 let total = start.elapsed().as_millis();
                 alert(
@@ -141,14 +138,14 @@ pub fn update(
             });
         }
         "normal" => {
-            let client = Arc::clone(client);
+            let account = Arc::clone(account);
             let cfg = Arc::clone(config);
             let g_id = d.id.to_string();
             let v_code = target.to_string();
             let self_id = bot_user_id.to_string();
 
             tokio::spawn(async move {
-                let exec = audit::fetch_latest_guild_update_executor(&client, &g_id)
+                let exec = audit::fetch_latest_guild_update_executor(&account.http, &g_id)
                     .await
                     .unwrap_or(None);
 
@@ -162,7 +159,7 @@ pub fn update(
                     latency,
                 };
 
-                act(&client, &cfg, ctx, &self_id).await;
+                act(&account, &cfg, ctx, &self_id).await;
             });
         }
         _ => {}
@@ -172,7 +169,7 @@ pub fn update(
 pub fn entry(
     raw_d: &RawValue,
     bot_user_id: &str,
-    client: &Arc<wreq::Client>,
+    account: &Arc<AccountClient>,
     config: &Arc<Config>,
 ) {
     let mode = config
@@ -249,7 +246,7 @@ pub fn entry(
     }
 
     let latency = start.elapsed().as_micros();
-    let client = Arc::clone(client);
+    let account = Arc::clone(account);
     let cfg = Arc::clone(config);
     let g_id = d.guild_id.to_string();
     let v_code = target.to_string();
@@ -267,21 +264,17 @@ pub fn entry(
             latency,
         };
 
-        act(&client, &cfg, ctx, &self_id).await;
+        act(&account, &cfg, ctx, &self_id).await;
     });
 }
 
-async fn act(client: &wreq::Client, cfg: &Config, ctx: Context, self_id: &str) {
-    let totp = cfg.vanity.as_ref().and_then(|v| v.totp_key.as_ref());
-    let pwd = cfg.vanity.as_ref().and_then(|v| v.password.as_deref());
-
+async fn act(account: &AccountClient, cfg: &Config, ctx: Context, self_id: &str) {
     let exec = match ctx.executor {
         Some(ref id) if !id.is_empty() => id.as_str(),
         _ => {
-            let rev_ok =
-                revert::revert_vanity(client, &ctx.guild_id, &ctx.target_vanity, totp, pwd)
-                    .await
-                    .unwrap_or(false);
+            let rev_ok = revert::revert_vanity(account, &ctx.guild_id, &ctx.target_vanity)
+                .await
+                .unwrap_or(false);
 
             let total = ctx.start.elapsed().as_millis();
             alert(
@@ -315,7 +308,7 @@ async fn act(client: &wreq::Client, cfg: &Config, ctx: Context, self_id: &str) {
 
     if cfg.is_whitelisted(exec) {
         warn!("vanity changed by whitelisted user {exec}, reverting without punishment");
-        let rev_ok = revert::revert_vanity(client, &ctx.guild_id, &ctx.target_vanity, totp, pwd)
+        let rev_ok = revert::revert_vanity(account, &ctx.guild_id, &ctx.target_vanity)
             .await
             .unwrap_or(false);
 
@@ -347,9 +340,9 @@ async fn act(client: &wreq::Client, cfg: &Config, ctx: Context, self_id: &str) {
         .unwrap_or("ban");
 
     let (rev_res, pun_res) = tokio::join!(
-        revert::revert_vanity(client, &ctx.guild_id, &ctx.target_vanity, totp, pwd),
+        revert::revert_vanity(account, &ctx.guild_id, &ctx.target_vanity),
         punish::punish_executor(
-            client,
+            &account.http,
             &ctx.guild_id,
             exec,
             punish_action,

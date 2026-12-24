@@ -5,6 +5,7 @@ use crate::totp::TotpKey;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::fs;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
@@ -12,13 +13,43 @@ pub struct Config {
     pub vanity: Option<VanityConfig>,
     pub security: Option<SecurityConfig>,
     pub logging: Option<LoggingConfig>,
-    pub token_validator: Option<TokenValidatorConfig>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ClientOs {
+    #[default]
+    Windows,
+    Linux,
+}
+
+impl ClientOs {
+    pub fn parse_str(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "windows" => Ok(Self::Windows),
+            "linux" => Ok(Self::Linux),
+            other => bail!(
+                "configuration error: invalid os '{other}', expected \"windows\" or \"linux\""
+            ),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Windows => "windows",
+            Self::Linux => "linux",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SelfbotConfig {
     pub token: String,
     pub server_id: String,
+    pub os: Option<String>,
+    #[serde(default)]
+    pub handoff: bool,
+    #[serde(skip)]
+    pub client_os: ClientOs,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -56,23 +87,6 @@ pub struct LoggingConfig {
     pub webhook_url: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct TokenValidatorConfig {
-    #[serde(default = "default_token_validator_enabled")]
-    pub enabled: bool,
-    #[serde(default = "default_interval_hours")]
-    pub interval_hours: f64,
-    pub webhook_url: Option<String>,
-}
-
-fn default_token_validator_enabled() -> bool {
-    true
-}
-
-fn default_interval_hours() -> f64 {
-    2.0
-}
-
 impl Config {
     pub fn parse_str(content: &str) -> Result<Self> {
         let mut config: Config =
@@ -108,6 +122,9 @@ impl Config {
             }
         }
 
+        config.selfbot.client_os = ClientOs::parse_str(config.selfbot.os.as_deref().unwrap_or(""))
+            .with_context(|| "configuration error in [selfbot]")?;
+
         Ok(config)
     }
 
@@ -115,6 +132,14 @@ impl Config {
         let content = fs::read_to_string(path)
             .with_context(|| format!("failed to read config file at {path}"))?;
         Self::parse_str(&content)
+    }
+
+    pub fn sessions_path(config_path: &str) -> PathBuf {
+        Path::new(config_path)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .join("sessions.json")
     }
 
     pub fn is_manager(&self, user_id: &str) -> bool {

@@ -3,17 +3,28 @@
 
 use anyhow::Result;
 use mimalloc::MiMalloc;
-use tracing::info;
+use std::time::Duration;
+use tokio::sync::watch;
+use tracing::{info, warn};
 
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let mut engine = tokio::spawn(dvp::run_engine_with_shutdown("config.toml", shutdown_rx));
+
     tokio::select! {
-        res = dvp::run_engine("config.toml") => res?,
+        res = &mut engine => {
+            res??;
+        }
         _ = wait_for_shutdown_signal() => {
             info!("gracefully shutting down dvp client...");
+            let _ = shutdown_tx.send(true);
+            if tokio::time::timeout(Duration::from_secs(30), engine).await.is_err() {
+                warn!("graceful shutdown timed out after 30s, exiting");
+            }
         }
     }
     Ok(())

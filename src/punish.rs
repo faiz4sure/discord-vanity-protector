@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Faiz
 
+use crate::net::HttpClient;
 use anyhow::Result;
 use std::time::Instant;
 use tracing::{debug, error, info};
@@ -8,7 +9,7 @@ use tracing::{debug, error, info};
 const ORIGIN: &str = "https://discord.com";
 
 pub async fn punish_executor(
-    http_client: &wreq::Client,
+    http_client: &HttpClient,
     guild_id: &str,
     user_id: &str,
     action: &str,
@@ -16,6 +17,7 @@ pub async fn punish_executor(
 ) -> Result<bool> {
     let start = Instant::now();
     let action_lower = action.to_ascii_lowercase();
+    let encoded_reason = encode_audit_reason(reason);
 
     debug!("initiating punishment: user={user_id} action={action_lower} guild={guild_id}");
 
@@ -27,7 +29,7 @@ pub async fn punish_executor(
                 .put(&url)
                 .header("Content-Type", "application/json")
                 .header("Origin", ORIGIN)
-                .header("X-Audit-Log-Reason", reason)
+                .header("X-Audit-Log-Reason", &encoded_reason)
                 .body(r#"{"delete_message_seconds":0}"#)
                 .send()
                 .await?;
@@ -48,7 +50,7 @@ pub async fn punish_executor(
             let resp = http_client
                 .delete(&url)
                 .header("Origin", ORIGIN)
-                .header("X-Audit-Log-Reason", reason)
+                .header("X-Audit-Log-Reason", &encoded_reason)
                 .send()
                 .await?;
 
@@ -67,4 +69,17 @@ pub async fn punish_executor(
             Ok(false)
         }
     }
+}
+
+fn encode_audit_reason(reason: &str) -> String {
+    let mut out = String::with_capacity(reason.len() * 3);
+    for b in reason.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
 }

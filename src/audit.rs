@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Faiz
 
+use crate::net::HttpClient;
 use anyhow::Result;
 use serde::Deserialize;
 use tracing::{debug, error};
@@ -23,7 +24,7 @@ struct AuditLogChange {
 }
 
 pub async fn fetch_latest_guild_update_executor(
-    http_client: &wreq::Client,
+    http_client: &HttpClient,
     guild_id: &str,
 ) -> Result<Option<String>> {
     let url =
