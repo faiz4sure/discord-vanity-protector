@@ -49,6 +49,7 @@ jobs:
 
       - name: Capture Linux Chrome TLS/H2/H3 profile
         env:
+          DATABASE_URL: postgres://postgres:rama@127.0.0.1:5432/rama_fp
           RAMA_FP_DATABASE_URL: postgres://postgres:rama@127.0.0.1:5432/rama_fp
         run: |
           set -euo pipefail
@@ -148,13 +149,14 @@ jobs:
       - name: Capture Windows Chrome TLS/H2/H3 profile
         shell: bash
         env:
+          DATABASE_URL: postgres://postgres@127.0.0.1:5432/rama_fp
           RAMA_FP_DATABASE_URL: postgres://postgres@127.0.0.1:5432/rama_fp
         run: |
           set -euo pipefail
           RAMA_EXE="$(cygpath -u "$RUNNER_TEMP")/rama/rama.exe"
           CHROME_EXE="/c/Program Files/Google/Chrome/Application/chrome.exe"
 
-          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+          MSYS_NO_PATHCONV=1 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
             -keyout /tmp/fp.key -out /tmp/fp.crt -days 1 -nodes \
             -subj "/CN=127.0.0.1" -addext "subjectAltName=IP:127.0.0.1,DNS:localhost"
           export RAMA_TLS_KEY="$(base64 -w0 /tmp/fp.key)"
