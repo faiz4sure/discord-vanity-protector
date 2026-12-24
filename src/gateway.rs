@@ -587,7 +587,7 @@ pub async fn run_gateway(mut runner: GatewayRunner) {
                 }
                 let delay = next_backoff(&mut backoff_exp);
                 warn!(
-                    "gateway connection error: {e}. retrying in {:.2?}...",
+                    "gateway connection error: {e:#}. retrying in {:.2?}...",
                     delay
                 );
                 if sleep_or_shutdown(delay, &mut runner.shutdown_rx).await {

@@ -12,6 +12,7 @@ pub use rama::http::ws::protocol::frame::CloseFrame;
 pub use rama::http::ws::protocol::frame::coding::CloseCode;
 use rama::http::ws::protocol::{PerMessageDeflateConfig, WebSocketConfig};
 use rama::http::{Body, HeaderMap, HeaderName, HeaderValue, Method, Request, Version};
+use rama::ua::profile::model::runtime_hints::RequestInitiator;
 use std::time::Duration;
 use url::Url;
 
@@ -102,6 +103,8 @@ fn build_ws_request(url: &str, headers: Vec<(HeaderName, HeaderValue)>) -> Resul
         .context("failed to build websocket upgrade request")?;
     // websocket_with_request leaves target_version unset for h1, so pin http/1.1 for alpn
     req.extensions().insert(TargetHttpVersion(Version::HTTP_11));
+    // captured rama profiles only record http/1.1 get under the ws initiator flow
+    req.extensions().insert(RequestInitiator::Ws);
     // chrome emits title-case http/1.1 header names on websocket upgrades
     req.extensions().insert(Http1ClientContextParams {
         title_header_case: true,

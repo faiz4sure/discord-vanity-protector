@@ -54,7 +54,7 @@ pub async fn run_engine_with_shutdown(
 
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         EnvFilter::new(format!(
-            "{log_level},rama=warn,rama_quic::driver::udp=error,hickory_resolver=warn"
+            "{log_level},rama=warn,rama_quic::driver::udp=error,hickory_resolver=warn,hickory_proto=warn,hickory_net=warn"
         ))
     });
 
