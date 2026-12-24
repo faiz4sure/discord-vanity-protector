@@ -156,12 +156,14 @@ jobs:
           RAMA_EXE="$(cygpath -u "$RUNNER_TEMP")/rama/rama.exe"
           CHROME_EXE="/c/Program Files/Google/Chrome/Application/chrome.exe"
 
+          FP_KEY="$RUNNER_TEMP/fp.key"
+          FP_CRT="$RUNNER_TEMP/fp.crt"
           MSYS_NO_PATHCONV=1 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
-            -keyout /tmp/fp.key -out /tmp/fp.crt -days 1 -nodes \
+            -keyout "$FP_KEY" -out "$FP_CRT" -days 1 -nodes \
             -subj "/CN=127.0.0.1" -addext "subjectAltName=IP:127.0.0.1,DNS:localhost"
-          export RAMA_TLS_KEY="$(base64 -w0 /tmp/fp.key)"
-          export RAMA_TLS_CRT="$(base64 -w0 /tmp/fp.crt)"
-          SPKI="$(openssl x509 -in /tmp/fp.crt -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64 -w0)"
+          export RAMA_TLS_KEY="$(base64 -w0 "$FP_KEY")"
+          export RAMA_TLS_CRT="$(base64 -w0 "$FP_CRT")"
+          SPKI="$(openssl x509 -in "$FP_CRT" -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64 -w0)"
 
           "$RAMA_EXE" serve fp --secure --http-version auto --bind 127.0.0.1:8443 </dev/null >/tmp/rama-fp.log 2>&1 &
           RAMA_PID=$!
